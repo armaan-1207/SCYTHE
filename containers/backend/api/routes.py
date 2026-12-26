@@ -134,7 +134,7 @@ def _run_full_scan(payload, db, current_user):
         )
         
     # 2. Server-side capture (offloaded to thread executor without blocking caller on timeout)
-    from services.capture import capture_url, CaptureUnavailable
+    from services.capture import capture_url, CaptureBusy, CaptureUnavailable
     from services.url_policy import UnsafeURL
     import base64
     import concurrent.futures
@@ -146,6 +146,8 @@ def _run_full_scan(payload, db, current_user):
         png_bytes, html_content = future.result(timeout=90)
     except UnsafeURL as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except CaptureBusy as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
     except CaptureUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (TimeoutError, concurrent.futures.TimeoutError) as exc:

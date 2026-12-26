@@ -64,6 +64,11 @@ def test_production_cors_disables_wildcard_extension_regex():
     )
 
 
+def test_cors_exposes_retry_hint_to_allowed_browser_clients():
+    cors_mw = [m for m in main.app.user_middleware if "CORSMiddleware" in repr(m.cls)][0]
+    assert "Retry-After" in cors_mw.kwargs["expose_headers"]
+
+
 def test_token_version_enforced_in_rest_and_websocket():
     user = SimpleNamespace(id="u1", is_active=True, is_verified=True, token_version=2)
     assert auth_deps.is_token_version_valid(user, {"sub": "u1", "tv": 2}) is True

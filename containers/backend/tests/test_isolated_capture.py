@@ -104,14 +104,38 @@ def test_isolated_capture_errors_are_unavailable_never_placeholder(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_full_scan_reports_unavailable_capture_without_starting_pipeline():
+@pytest.mark.parametrize("exception, retry_after", [
+    (capture.CaptureUnavailable, None),
+    (capture.CaptureBusy, "5"),
+])
+def test_full_scan_reports_unavailable_capture_without_starting_pipeline(exception, retry_after):
     from fastapi import HTTPException
     from api.routes import full_scan
     from schemas.full_scan import FullScanRequest
     with patch("api.routes.run_quickscan", return_value={}), \
-         patch.object(capture, "capture_url", side_effect=capture.CaptureUnavailable("Unavailable")), \
+         patch.object(capture, "capture_url", side_effect=exception("Unavailable")), \
          patch("api.routes.run_stage2_analysis") as stage2:
         with pytest.raises(HTTPException) as error:
             full_scan(FullScanRequest(url="https://example.com"), db=MagicMock(), current_user=MagicMock())
     assert error.value.status_code == 503
+    assert (error.value.headers or {}).get("Retry-After") == retry_after
     stage2.assert_not_called()
+
+
+@pytest.mark.parametrize("runner_code, exception", [
+    (429, capture.CaptureBusy),
+    (500, capture.CaptureUnavailable),
+])
+def test_isolated_capture_distinguishes_runner_saturation(tmp_path, runner_code, exception):
+    from urllib.error import HTTPError
+
+    target = FetchTarget("https", "example.com", 443, ("93.184.216.34",))
+    opener = MagicMock()
+    opener.open.side_effect = HTTPError("http://runner/detonate", runner_code, "runner error", {}, None)
+    with patch.object(capture, "resolve_fetch_target", return_value=target), \
+         patch("config.settings.SHARED_DIR", str(tmp_path)), \
+         patch("urllib.request.build_opener", return_value=opener):
+        with pytest.raises(exception) as error:
+            capture.capture_url("https://example.com/")
+    assert type(error.value) is exception
+    assert list(tmp_path.iterdir()) == []

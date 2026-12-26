@@ -111,6 +111,10 @@ class CaptureUnavailable(RuntimeError):
     """An isolated browser could not produce verified capture artifacts."""
 
 
+class CaptureBusy(CaptureUnavailable):
+    """The isolated runner rejected admission because its slots were occupied."""
+
+
 def capture_url(url: str, *, include_metadata: bool = False) -> tuple[bytes, str] | tuple[bytes, str, dict]:
     """Capture real page pixels in the isolated sandbox, never in the API.
 
@@ -121,6 +125,7 @@ def capture_url(url: str, *, include_metadata: bool = False) -> tuple[bytes, str
     import json
     import os
     import shutil
+    import urllib.error
     import urllib.request
     import uuid
     from config import settings
@@ -162,6 +167,12 @@ def capture_url(url: str, *, include_metadata: bool = False) -> tuple[bytes, str
             _validate_capture_metadata(metadata, url, capture_id, png, html)
             return png, html, metadata
         return png, html
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code == 429:
+            raise CaptureBusy("Isolated browser capacity is full. Try again shortly.") from exc
+        logger.warning("Isolated runner rejected capture: HTTP %s", exc.code)
+        raise CaptureUnavailable("Isolated browser capture unavailable; retry shortly") from exc
     except CaptureUnavailable:
         raise
     except Exception as exc:
