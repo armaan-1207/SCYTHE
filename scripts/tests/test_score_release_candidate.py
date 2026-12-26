@@ -54,6 +54,62 @@ def test_current_style_development_registration_stops_before_worker_or_output(tm
     assert not output.exists()
 
 
+@pytest.mark.parametrize(("corroboration", "error"), [
+    ("missing", "qualification_independent_corroboration_missing"),
+    ("valid", None),
+    ("synthetic", "synthetic_evidence_forbidden_in_production"),
+])
+def test_fresh_registration_checks_independent_evidence_before_scoring(tmp_path, monkeypatch, corroboration, error):
+    evaluation = scorer.evaluation
+    inputs = {}
+
+    def bind(name, payload):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return {"path": name, "sha256": evaluation.sha256(path)}
+
+    row = {
+        "sample_id": "one", "canonical_url": "https://example.test/", "registrable_domain": "example.test",
+        "label": 0, "captured_at_utc": "2026-12-27T00:00:00Z",
+    }
+    primary = dict(row, authority="capture metadata")
+    if corroboration == "valid":
+        proof = dict(row, independent=True, source="owner record", basis="documented_site_owner_control")
+        proof_bytes = json.dumps(proof).encode()
+        digest = evaluation.hashlib.sha256(proof_bytes).hexdigest()
+        bind("evidence_blobs/" + digest, proof)
+        primary["independent_corroboration"] = {"source": proof["source"], "sha256": digest}
+    elif corroboration == "synthetic":
+        primary["synthetic_fixture"] = True
+    primary_ref = bind("raw/primary.json", primary)
+    evidence = dict(row, observed_at_utc=row["captured_at_utc"], independent=True,
+                    basis="documented_site_owner_control", evidence=primary_ref)
+    inputs.update(cohort=row, independent_evidence=evidence)
+    names = ["feature_contract", "policy", "thresholds", "cohort", "independent_evidence", "excluded_groups",
+             "source_code", "protocol", "model", *evaluation.runtime_verifier().QUALIFICATION_REVIEW_FILES]
+    registration = {
+        "model_version": "candidate_fusion_v34", "feature_contract_version": "fixture_v1",
+        "schema_version": "scythe_release_registration_v3", "status": "untouched_external_holdout",
+        "operator_attested_model_metrics_uninspected": True, "operator": "operator",
+        "independent_evidence_reviewed_by": "reviewer", "labels_independently_supported": True,
+        "all_existing_and_examined_groups_in_exclusions": True, "supported_paths": ["quick_url"],
+        "registered_at_utc": "2026-12-28T00:00:00Z",
+        "bindings": {name: bind(name, inputs.get(name, {})) for name in names},
+    }
+    bind("registration.json", registration)
+    monkeypatch.setattr(evaluation.runtime_verifier(), "verify_review_ledger", lambda *_: None)
+    checked = evaluation.validate_registration(tmp_path / "registration.json")
+    evidence_errors = [item for item in checked["blockers"] if item.startswith("historical evidence")]
+    assert evidence_errors == ([f"historical evidence one: {error}"] if error else [])
+
+
+def test_fresh_registration_only_accepts_exact_group_from_runtime_psl():
+    matches = scorer.evaluation._registrable_domain_matches
+    assert matches("https://accounts.example.com/", "example.com", exact=True)
+    assert not matches("https://accounts.example.com/", "com", exact=True)
+
+
 @pytest.fixture
 def frozen_candidate(tmp_path, monkeypatch):
     candidate = tmp_path / "candidate"

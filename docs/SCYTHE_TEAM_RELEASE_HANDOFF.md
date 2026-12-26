@@ -100,6 +100,12 @@ After freeze, acquire a later untouched holdout with at least **2,000 phishing a
 
 Both paths require **95% Wilson recall lower bound ≥80%, 95% Wilson FPR upper bound ≤1%, 100% supported-input availability**, and **warm scoring p95 ≤2 seconds quick / ≤15 seconds deep**. Include inference failures in availability and phishing-recall denominators. A failed set is archived as inspected evidence. A later candidate requires another untouched set. Use the existing release builder to package a passing candidate and its immutable evidence before local activation.
 
+### 5.5 Qualification status on 27 December 2026 (IST)
+
+All four local registrations in the v32 and v33 staging and evaluation directories bind the same retired 7,082-row cohort (2,050 phishing and 5,032 benign). No fresh registration or independent reviewer ledger for a replacement cohort was found in the workspace. The latest v33 comparison passes the quick development bounds. Deep development still fails, with a 59.32% recall lower bound and a 1.470% false-positive upper bound. The candidate has no eligible pair of thresholds. Its results remain development evidence.
+
+Fresh registration preflight now checks the contents of primary and independent corroborating evidence before the scorer can open the evaluation cohort. It rejects synthetic evidence and requires exact runtime registrable domains for fresh registrations. The scorer and runtime use the same label evidence validation. Keep source records and screenshots private. Once a candidate passes development preflight, freeze it before acquiring post-freeze evidence and obtaining independent reviewer decisions for both paths.
+
 ## 6. Deployment and verification runbook
 
 1. **Vercel first.** The dashboard is already accessible. Keep its design and routes. The default deployment publishes only UI assets. Configure Git integration with `dashboard` as the root when the team is ready. Keep OAuth secrets, models, research data, and private evidence off Vercel. [Dashboard deployment guide](VERCEL_DASHBOARD.md)

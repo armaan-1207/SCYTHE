@@ -101,10 +101,12 @@ def domain_from_canonical(url):
             or getattr(extracted, "registered_domain", None) or host)
 
 
-def _registrable_domain_matches(url, expected_domain):
+def _registrable_domain_matches(url, expected_domain, *, exact=False):
     actual = domain_from_canonical(url)
     if actual == expected_domain:
         return True
+    if exact:
+        return False
     host = (urlsplit(url).hostname or "").rstrip(".").lower().encode("idna").decode("ascii")
     extracted = domain_extractor()(host)
     return bool(getattr(extracted, "suffix", "") == expected_domain and actual.endswith(f".{expected_domain}"))
@@ -253,6 +255,7 @@ def validate_registration(path):
             errors.append("missing/duplicate evidence identity")
         evidence_by_id[sample_id] = row
     ids, urls = set(), set()
+    verified_blobs = set()
     counts = {0: 0, 1: 0}
     for row in cohort:
         sample_id, label = row.get("sample_id"), row.get("label")
@@ -266,7 +269,7 @@ def validate_registration(path):
             errors.append("canonical URL duplicates or missing domain")
         urls.add(url)
         try:
-            if not _registrable_domain_matches(url, domain):
+            if not _registrable_domain_matches(url, domain, exact=fresh):
                 errors.append("incorrect registrable domain: " + str(sample_id))
         except (ImportError, ValueError, TypeError, UnicodeError) as exc:
             errors.append(f"domain verification {sample_id}: {type(exc).__name__}")
@@ -291,7 +294,12 @@ def validate_registration(path):
             observed = utc(proof["observed_at_utc"])
             if capture > frozen_at or observed > frozen_at or proof.get("captured_at_utc") != row["captured_at_utc"]:
                 errors.append("capture/evidence must predate registration and refer to same capture")
-            bound_file(files["independent_evidence"].parent, proof.get("evidence"))
+            evidence_dir = files["independent_evidence"].parent
+            primary_path = bound_file(evidence_dir, proof.get("evidence"))
+            if fresh:
+                verifier._verify_sample_label_evidence(
+                    evidence_dir, row, proof, verified_blobs, primary_path=primary_path, allow_synthetic=False
+                )
         except (KeyError, TypeError, OSError, ValueError) as exc:
             errors.append(f"historical evidence {sample_id}: {exc}")
     if set(evidence_by_id) != ids:

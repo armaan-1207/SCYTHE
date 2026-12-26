@@ -211,7 +211,7 @@ def _verify_label_evidence(root, evaluation, paths):
         digest = proof.get("evidence", {}).get("sha256")
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ReleaseUnavailable("qualification_label_evidence_invalid")
-        _verify_sample_label_evidence(root, row, proof, verified_blobs)
+        _verify_sample_label_evidence(root, row, proof, verified_blobs, allow_synthetic=not fresh)
         seen.add(sid)
         proof_by_id[sid] = proof
     if seen != set(cohort):
@@ -238,7 +238,8 @@ def _verify_label_evidence(root, evaluation, paths):
                     raise ReleaseUnavailable("qualification_deep_scan_evidence_invalid")
 
 
-def _verify_sample_label_evidence(root, row, proof, verified_blobs=None):
+def _verify_sample_label_evidence(root, row, proof, verified_blobs=None, *,
+                                  primary_path=None, allow_synthetic=True):
     """Require the hashed evidence content to support this exact sample and label.
 
     Feed membership alone cannot establish a release label; popularity rank or
@@ -247,26 +248,30 @@ def _verify_sample_label_evidence(root, row, proof, verified_blobs=None):
     """
     verified_blobs = verified_blobs if verified_blobs is not None else set()
 
-    def load_blob(digest):
+    def load_blob(digest, path=None):
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ReleaseUnavailable("qualification_label_evidence_invalid")
-        blob = (Path(root) / "evidence/blobs" / digest).resolve()
-        if not blob.is_file():
-            alt = (Path(root) / "evidence_blobs" / digest).resolve()
-            if alt.is_file():
-                blob = alt
+        if path is None:
+            path = Path(root) / "evidence/blobs" / digest
+            if not path.is_file():
+                path = Path(root) / "evidence_blobs" / digest
+        blob = Path(path).resolve()
+        binding = (blob, digest)
         if (not blob.is_relative_to(Path(root).resolve()) or not blob.is_file()
-                or (digest not in verified_blobs and sha256(blob) != digest)):
+                or (binding not in verified_blobs and sha256(blob) != digest)):
             raise ReleaseUnavailable("qualification_label_evidence_missing")
-        verified_blobs.add(digest)
+        verified_blobs.add(binding)
         try:
-            return json.loads(blob.read_text(encoding="utf-8"))
+            document = json.loads(blob.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             raise ReleaseUnavailable("qualification_label_evidence_invalid") from None
+        if not isinstance(document, dict):
+            raise ReleaseUnavailable("qualification_label_evidence_invalid")
+        return document
 
-    primary = load_blob(proof.get("evidence", {}).get("sha256"))
-    if isinstance(primary, dict) and primary.get("synthetic_fixture") is True:
-        if os.environ.get("ENVIRONMENT", "").lower().strip() in ("production", "prod"):
+    primary = load_blob(proof.get("evidence", {}).get("sha256"), primary_path)
+    if primary.get("synthetic_fixture") is True:
+        if not allow_synthetic or os.environ.get("ENVIRONMENT", "").lower().strip() in ("production", "prod"):
             raise ReleaseUnavailable("synthetic_evidence_forbidden_in_production")
         return
     identity = ("sample_id", "canonical_url", "label", "captured_at_utc")
