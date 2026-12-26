@@ -70,6 +70,35 @@ same inference runtime. The browser runtime remains on its current base
 pending representative screenshot scoring parity or model requalification.
 Raw scan and parity outputs are under TEMP in `scythe-dec26-browser-parity`.
 
+The follow-up on 27 December confirmed that the wheel release remains 4.7.0
+and the GitHub-reviewed advisory still lists no patched wheel. A package
+upgrade simulation against refreshed Debian stable indexes on the browser
+image found zero available upgrades. [LightGBM release history](https://pypi.org/project/lightgbm/#history)
+[GitHub reviewed advisory](https://github.com/advisories/GHSA-fhjh-xqqj-cjf5)
+
+Both upstream LightGBM parser-hardening pull requests remain open and
+unmerged. Red Hat lists fixes for its own OpenShift AI images. The SCYTHE
+inference image still uses the upstream PyPI package.
+[LightGBM parser-validation PR](https://github.com/lightgbm-org/LightGBM/pull/7366)
+[LightGBM parser and error-handling PR](https://github.com/lightgbm-org/LightGBM/pull/7587)
+[Red Hat product advisory](https://access.redhat.com/security/cve/cve-2026-92786)
+
+Both browser images use the same pinned Chromium revision. The sampled
+Noto Sans, Noto Kufi Arabic and Noto Sans CJK files matched byte for byte.
+Using the Debian emoji font in a disposable Ubuntu container reduced
+the pixel difference from 16,478 to 16,278 out of 748,800 pixels. All seven
+script coverage checks still passed. The remaining difference spans several
+rows of the fixture, and fontconfig, FreeType and HarfBuzz versions also
+differ between the images. This diagnostic supports keeping the browser
+base unchanged until representative parity or requalification. The
+disposable comparison results are under TEMP in `scythe-dec27-render-probe`.
+
+Exact-image rescans in the same directory used Trivy 0.76.1 with the
+26 December 19:10 UTC database. The inference worker reported one High and
+zero Critical findings. The Ubuntu browser prototype reported zero High
+or Critical findings. The Debian browser reported 91 High and one Critical
+package finding, with no fixed package versions recorded.
+
 ## 1. Executive Summary
 
 ### Current update — 21 October 2026
