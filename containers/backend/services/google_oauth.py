@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import secrets
+import time
 from urllib.parse import urlencode, urlsplit
 
 import httpx
@@ -18,9 +19,31 @@ AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN = "https://oauth2.googleapis.com/token"
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 READONLY = "https://www.googleapis.com/auth/gmail.readonly"
-KEYS = jwt.PyJWKClient("https://www.googleapis.com/oauth2/v3/certs", timeout=5)
+JWKS_URI = "https://www.googleapis.com/oauth2/v3/certs"
 OPAQUE = re.compile(r"[A-Za-z0-9_-]{43}")
 CALLBACKS = {"signin": "/api/auth/google/callback", "gmail": "/api/email/google/callback"}
+
+
+class GoogleJWKClient(jwt.PyJWKClient):
+    def fetch_data(self):
+        try:
+            with httpx.Client(timeout=self.timeout, trust_env=False) as client:
+                with client.stream("GET", self.uri) as response:
+                    response.raise_for_status()
+                    body = bytearray()
+                    for chunk in response.iter_bytes():
+                        if len(body) + len(chunk) > 64 * 1024:
+                            raise ValueError("Google key set exceeds size limit")
+                        body.extend(chunk)
+                keys = jwt.PyJWKSet.from_dict(json.loads(body))
+        except (httpx.HTTPError, TypeError, ValueError, AttributeError, jwt.PyJWTError):
+            raise jwt.PyJWKClientError("Google key set could not be fetched") from None
+        # Preserve the pinned PyJWT client's cache and refresh cooldown behavior.
+        self._last_successful_fetch = time.monotonic()
+        return keys
+
+
+KEYS = GoogleJWKClient(JWKS_URI, timeout=5)
 
 
 def callback(flow: str) -> str:
@@ -80,13 +103,15 @@ def take(flow: str, identifier: str, binding: str) -> dict:
     return json.loads(data)
 
 
-def begin(flow: str, user_id: str | None = None, token_version: int | None = None) -> tuple[str, str]:
+def begin(flow: str, user_id: str | None = None, token_version: int | None = None,
+          *, resume_from_now: bool = False) -> tuple[str, str]:
     if not enabled(flow):
         raise HTTPException(503, "Google integration is not configured.")
     state, binding, nonce = (secrets.token_urlsafe(32) for _ in range(3))
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode().rstrip("=")
-    put(flow, state, binding, {"nonce": nonce, "verifier": verifier, "user_id": user_id, "tv": token_version}, 600)
+    put(flow, state, binding, {"nonce": nonce, "verifier": verifier, "user_id": user_id, "tv": token_version,
+                               "resume_from_now": resume_from_now}, 600)
     params = dict(client_id=settings.GOOGLE_OAUTH_CLIENT_ID, redirect_uri=callback(flow), response_type="code",
                   scope="openid email", state=state, nonce=nonce, code_challenge=challenge, code_challenge_method="S256")
     if flow == "gmail":

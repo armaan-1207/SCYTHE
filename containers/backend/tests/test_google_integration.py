@@ -1,10 +1,15 @@
+from contextlib import contextmanager, nullcontext
+from email.message import EmailMessage
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import httpx
+import jwt
 from fastapi import HTTPException
+from redis.exceptions import LockNotOwnedError
 
-from api import email_routes
+from api import email_routes, google_routes
 from services import gmail_integration, google_oauth
 
 
@@ -40,6 +45,148 @@ def test_gmail_rejects_invalid_raw_message():
     assert result.value.status_code == 502
 
 
+def test_gmail_history_404_reports_reconnect(monkeypatch):
+    original = httpx.Client
+    monkeypatch.setattr(gmail_integration.httpx, "Client", lambda **options: original(
+        **options, transport=httpx.MockTransport(lambda _: httpx.Response(404))))
+    with gmail_integration.gmail_get("fixture") as read:
+        with pytest.raises(HTTPException, match="Reconnect Gmail") as result:
+            read("/history", startHistoryId="10")
+    assert result.value.status_code == 409
+
+
+@pytest.mark.parametrize(("resume", "history", "expected"), [(False, "110", "100"), (True, "110", "110"), (True, "98", "100")])
+def test_gmail_reconnect_only_moves_bookmark_forward_with_explicit_recovery(monkeypatch, resume, history, expected):
+    mailbox = SimpleNamespace(google_sub="same", last_history_id="100", last_synced_at="previous")
+    query = SimpleNamespace(first=lambda: mailbox)
+    query.filter_by = lambda **_: query
+    query.with_for_update = lambda: query
+    db = SimpleNamespace(query=lambda _: query, commit=lambda: None)
+    user = SimpleNamespace(id="owner", token_version=2)
+    monkeypatch.setattr(google_oauth, "enabled", lambda _: True)
+    monkeypatch.setattr(gmail_integration, "mailbox_lock", lambda _: nullcontext(True))
+    monkeypatch.setattr(google_routes, "_finish", lambda *_: {
+        "user_id": "owner", "tv": 2, "sub": "same", "email": "test@example.test",
+        "refresh": "fixture", "history": history, "resume_from_now": resume,
+    })
+    assert google_routes.gmail_finish(None, None, None, db=db, user=user)["connected"]
+    assert mailbox.last_history_id == expected
+    assert mailbox.last_synced_at == (None if expected == "110" else "previous")
+
+
+def test_gmail_reconnect_conflict_does_not_consume_ticket(monkeypatch):
+    monkeypatch.setattr(google_oauth, "enabled", lambda _: True)
+    monkeypatch.setattr(gmail_integration, "mailbox_lock", lambda _: nullcontext(False))
+    monkeypatch.setattr(google_routes, "_finish", lambda *_: pytest.fail("ticket consumed while sync held the lock"))
+    with pytest.raises(HTTPException) as result:
+        google_routes.gmail_finish(None, None, None, db=None, user=SimpleNamespace(id="owner"))
+    assert result.value.status_code == 409
+
+
+def test_gmail_expired_lease_preserves_sync_exception(monkeypatch):
+    def release():
+        raise LockNotOwnedError("fixture lease expired")
+
+    lock = SimpleNamespace(acquire=lambda: True, release=release)
+    client = SimpleNamespace(lock=lambda *_a, **_kw: lock)
+    monkeypatch.setattr(gmail_integration.Redis, "from_url", lambda *_a, **_kw: nullcontext(client))
+    with pytest.raises(ValueError, match="fixture sync failed"):
+        with gmail_integration.mailbox_lock("owner") as acquired:
+            assert acquired
+            raise ValueError("fixture sync failed")
+
+
+def test_gmail_sync_preserves_page_boundary_and_rejects_cursor_regression(monkeypatch):
+    history = [
+        {"history": [{"id": "10"}, {"id": "11", "messagesAdded": [{"message": {"id": "one"}}]}],
+         "nextPageToken": "second", "historyId": "99"},
+        {"history": [{"id": "11", "messagesAdded": [{"message": {"id": "one"}}, {"message": {"id": "two"}}]}],
+         "historyId": "12"},
+        {"history": [{"id": "13"}], "historyId": "12"},
+    ]
+    calls = []
+
+    @contextmanager
+    def gmail_get(_):
+        def read(path, **params):
+            calls.append((path, params))
+            if path == "/history":
+                return history.pop(0)
+            if path.endswith("/two"):
+                raise HTTPException(404)
+            return {"raw": "aGk"}
+        yield read
+
+    queued = []
+    monkeypatch.setattr(gmail_integration, "gmail_get", gmail_get)
+    monkeypatch.setattr(gmail_integration, "_refresh_token", lambda _: "fixture")
+    monkeypatch.setattr(google_oauth, "provider_token", lambda _: {"access_token": "fixture"})
+    monkeypatch.setattr(gmail_integration, "collect_email", lambda *_: "collected")
+    monkeypatch.setattr(email_routes, "_queue", lambda email_id, *_: queued.append(email_id) or {})
+    db = SimpleNamespace(commit=lambda: None)
+    mailbox = SimpleNamespace(last_history_id="10", encrypted_refresh_token="fixture",
+                              google_sub="fixture", email_address="test@example.test")
+    user = SimpleNamespace(id="owner")
+    result = gmail_integration.sync_mailbox(db, mailbox, user)
+    assert mailbox.last_history_id == "12"
+    assert result == {"status": "synced", "messages": 1, "oversized": 0, "removed": 1, "more_pending": False}
+    assert calls[2][1]["pageToken"] == "second"
+    assert calls[2][1]["startHistoryId"] == "10"
+    assert queued == ["collected"]
+    with pytest.raises(HTTPException, match="older history cursor"):
+        gmail_integration.sync_mailbox(db, mailbox, user)
+    assert mailbox.last_history_id == "12"
+
+
+def test_google_jwks_does_not_use_environment_proxy(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://invalid.example:1")
+    original = httpx.Client
+
+    def client(**options):
+        assert options == {"timeout": 5, "trust_env": False}
+
+        def respond(request):
+            assert str(request.url) == google_oauth.JWKS_URI
+            return httpx.Response(200, json={"keys": [{"kty": "oct", "kid": "fixture", "k": "ZmFrZQ"}]})
+
+        return original(**options, transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(google_oauth.httpx, "Client", client)
+    assert isinstance(google_oauth.GoogleJWKClient(google_oauth.JWKS_URI, timeout=5).fetch_data(), jwt.PyJWKSet)
+
+
+def test_gmail_sync_checkpoints_only_completed_history_ids(monkeypatch):
+    clock = [0]
+    paths = []
+
+    @contextmanager
+    def gmail_get(_):
+        def read(path, **params):
+            paths.append(path)
+            if path == "/history":
+                return {"history": [
+                    {"id": "11"},
+                    {"id": "12", "messagesAdded": [{"message": {"id": "one"}}, {"message": {"id": "two"}}]},
+                ], "historyId": "25"}
+            clock[0] = 71
+            return {"raw": "aGk"}
+        yield read
+
+    monkeypatch.setattr(gmail_integration.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(gmail_integration, "gmail_get", gmail_get)
+    monkeypatch.setattr(gmail_integration, "_refresh_token", lambda _: "fixture")
+    monkeypatch.setattr(google_oauth, "provider_token", lambda _: {"access_token": "fixture"})
+    monkeypatch.setattr(gmail_integration, "collect_email", lambda *_: "collected")
+    monkeypatch.setattr(email_routes, "_queue", lambda *_: {})
+    db = SimpleNamespace(commit=lambda: None)
+    mailbox = SimpleNamespace(last_history_id="10", encrypted_refresh_token="fixture",
+                              google_sub="fixture", email_address="test@example.test")
+    result = gmail_integration.sync_mailbox(db, mailbox, SimpleNamespace(id="owner"))
+    assert paths == ["/history", "/messages/one"]
+    assert mailbox.last_history_id == "11"
+    assert result["more_pending"] is True
+
+
 @pytest.mark.asyncio
 async def test_email_upload_checks_type_and_size_before_collection(monkeypatch):
     monkeypatch.setattr(gmail_integration, "MAX_MESSAGE", 3)
@@ -72,10 +219,27 @@ async def test_email_upload_queues_scoped_collection(monkeypatch):
         assert (raw, user_id, email, source) == (b"Subject: fixture\r\n\r\nhello", user.id, user.email, "upload")
         return "fixture"
 
-    def queue(email_id, owner, session):
+    def queue(email_id, owner, session, *, reservation):
         assert (email_id, owner, session) == ("fixture", user, db)
+        assert callable(reservation)
         return {"email_id": email_id}
 
     monkeypatch.setattr(gmail_integration, "collect_email", collect)
     monkeypatch.setattr(email_routes, "_queue", queue)
     assert await email_routes.upload_email(request, db=db, current_user=user) == {"email_id": "fixture"}
+
+
+def test_gmail_collection_parses_multipart_message_and_attachment(monkeypatch, tmp_path):
+    monkeypatch.setattr(gmail_integration.settings, "EMAIL_SHARED_DIR", str(tmp_path))
+    message = EmailMessage()
+    message["From"] = "sender@example.test"
+    message["To"] = "owner@example.test"
+    message["Subject"] = "Local attachment fixture"
+    message.set_content("Harmless attachment fixture.")
+    message.add_attachment(b"harmless", maintype="application", subtype="octet-stream", filename="fixture.txt")
+    raw = message.as_bytes()
+    email_id = gmail_integration.collect_email(raw, "owner", "owner@example.test", "gmail:fixture")
+    folder = tmp_path / "emails" / email_id
+    assert (folder / "parsed.json").is_file()
+    assert (folder / "attachments" / "fixture.txt").read_bytes() == b"harmless"
+    assert gmail_integration.collect_email(raw, "owner", "owner@example.test", "gmail:fixture") == email_id

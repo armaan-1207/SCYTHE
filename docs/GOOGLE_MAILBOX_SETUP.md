@@ -19,4 +19,6 @@ Use a browser that trusts the local development certificate. Keep the cloud app 
 
 Manual `.eml` intake uses the same owner-scoped investigation and accepts `message/rfc822` up to 25 MiB. It can be used without Google credentials.
 
+If Gmail history has expired, select **Reconnect Gmail** and confirm that sync should resume from the new provider bookmark. Messages from the gap are outside automatic sync. Use `.eml` intake for specific messages you want to investigate. Reauthorization without this recovery choice preserves the current bookmark. [Gmail history API](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list)
+
 Gmail read-only is a restricted Google scope. Complete the applicable Google verification and security assessment before public access. See [Google's Gmail scope documentation](https://developers.google.com/workspace/gmail/api/auth/scopes).

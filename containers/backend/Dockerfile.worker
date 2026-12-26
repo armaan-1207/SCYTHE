@@ -35,8 +35,9 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 COPY --from=python-runtime /usr/local /usr/local
 COPY --from=builder /install /usr/local
 COPY --from=pgtools /usr/lib/postgresql/16/bin/pg_dump /usr/lib/postgresql/16/bin/pg_restore /usr/local/bin/
+# The model and shadow queues use the separate inference image.
 RUN python -m pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==84.0.0 wheel==0.48.0 \
-    && python -m pip uninstall -y pip \
+    && python -m pip uninstall -y lightgbm pip \
     && python -c "import dbm.gnu, ssl, sqlite3; import psycopg2" \
     && pg_dump --version && pg_restore --version && tesseract --version
 COPY --chown=scythe:scythe . .

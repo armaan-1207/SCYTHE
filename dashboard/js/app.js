@@ -310,6 +310,13 @@ function emailPage() {
       await load();
     }, uploadButton);
   });
+  async function authorizeMailbox(resumeFromNow = false) {
+    const endpoint = resumeFromNow ? "/email/google/connect?resume_from_now=true" : "/email/google/connect";
+    const result = await request(endpoint, { method: "POST", credentials: "same-origin" });
+    const destination = new URL(result.authorization_url);
+    if (destination.origin !== "https://accounts.google.com") throw new Error("Invalid Google authorization destination.");
+    location.assign(destination.href);
+  }
   async function loadMailbox() {
     const status = await request("/email/google/status");
     mailbox.hidden = !status.enabled && !status.connected;
@@ -318,18 +325,17 @@ function emailPage() {
       mailbox.append(node("p", status.email_address), button("Sync now", () => guarded(async () => {
         await request("/email/google/sync", { method: "POST" });
         notice("Gmail sync queued. Refresh the mailbox to see new messages.");
-      })), button("Disconnect", () => guarded(async () => {
+      })), button("Reconnect Gmail", () => {
+        if (window.confirm("Resume Gmail sync from now? Messages from the missed sync period will not be imported automatically.")) {
+          guarded(() => authorizeMailbox(true));
+        }
+      }), button("Disconnect", () => guarded(async () => {
         const result = await request("/email/google/disconnect", { method: "DELETE" });
         notice(result.google_revoked === false ? "Disconnected from SCYTHE. Remove access in your Google Account to revoke Google's grant." : "Gmail disconnected.");
         await loadMailbox();
       })));
     } else if (status.enabled) {
-      mailbox.append(button("Connect Gmail", () => guarded(async () => {
-        const result = await request("/email/google/connect", { method: "POST", credentials: "same-origin" });
-        const destination = new URL(result.authorization_url);
-        if (destination.origin !== "https://accounts.google.com") throw new Error("Invalid Google authorization destination.");
-        location.assign(destination.href);
-      })));
+      mailbox.append(button("Connect Gmail", () => guarded(() => authorizeMailbox())));
     }
   }
   async function load() {

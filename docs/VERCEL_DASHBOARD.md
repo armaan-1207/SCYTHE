@@ -29,3 +29,7 @@ Docker configuration, or local credentials. The public dashboard is at
    traffic and verify its dashboard origin handoff before distributing it.
 
 Until the backend is connected, the Vercel deployment serves the UI only.
+
+The [Gmail recovery preview](https://scythe-dashboard-7rv0t016a-armaan-malhotras-projects.vercel.app/)
+is ready for team review and requires Vercel authentication. The dashboard
+backend and live Google callbacks still need the staging origin.

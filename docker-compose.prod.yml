@@ -56,5 +56,6 @@ services:
   scythe_sandbox_runner:
     environment:
       ENVIRONMENT: production
+      MAX_CONCURRENT_DETONATIONS: "${SCYTHE_SANDBOX_CONCURRENCY:-2}"
     volumes:
       - ./containers/backend/models:/app/models:ro

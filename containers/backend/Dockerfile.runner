@@ -12,10 +12,18 @@
 # in as dependencies for a local daemon this container will never run.
 FROM docker:cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS dockercli
 
-FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS python-runtime
 
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends gosu \
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+
+# The runner uses its own entrypoint. Pebble is optional in Canonical's base.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+    ca-certificates libexpat1 libbz2-1.0 libffi8 libgdbm6t64 liblzma5 libreadline8t64 \
+    libsqlite3-0 libssl3t64 gosu \
+    && rm -f /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=python-runtime /usr/local /usr/local
 
 # Copy just the docker CLI binary from the official image above.
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker

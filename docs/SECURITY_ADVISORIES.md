@@ -42,6 +42,21 @@ prototype cleared the image scan but changed screenshot pixels in a
 multilingual fixture. The deployed browser requires parity checks before a
 base-image migration.
 
+The source-built Ubuntu sandbox runner `9ffa4e5b044f` passed the High/Critical
+scan with zero findings. The Ubuntu API prototype `c45c81c608d3` still had
+one High finding. The source-built API candidate `ec9d64daa395` removes
+LightGBM from the API runtime because native inference runs on the model
+worker. Offline OpenAPI checks confirmed the quick and Gmail routes load.
+The API and runner both passed High/Critical scans with the refreshed Trivy
+database downloaded on 26 December. Run the full staging workflow before
+deployment. These scans apply to the recorded image IDs.
+
+The newer ordinary worker `ccbd338cccb4` also passed the refreshed High/Critical
+scan after removing LightGBM from its runtime. Model inference still requires
+LightGBM. The Ubuntu inference prototype reported one High finding,
+CVE-2026-92786, with no fixed version listed. The Ubuntu browser prototype
+passed the refreshed scan. Its rendering parity gate remains open.
+
 ## 1. Executive Summary
 
 ### Current update — 21 October 2026

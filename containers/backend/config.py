@@ -10,7 +10,7 @@ import os
 from typing import Optional, Literal, Union
 from urllib.parse import urlparse, urlunparse, quote_plus, unquote
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # pydantic v2 — needed for typed info.data access in validators
@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     AUTH_LOCKOUT_FAIL_CLOSED: bool = True
     REQUIRE_EMAIL_VERIFICATION: Optional[bool] = None
     MAX_WEBSOCKET_CONNECTIONS_PER_USER: int = 5
+    HEAVY_SCAN_DAILY_PER_USER: int = Field(default=30, ge=1)
+    HEAVY_SCAN_MAX_OUTSTANDING_PER_USER: int = Field(default=3, ge=1, le=1000)
+    HEAVY_SCAN_MAX_OUTSTANDING: int = Field(default=32, ge=1, le=1000)
 
     # -------------------------
     # CORS (finding #16)

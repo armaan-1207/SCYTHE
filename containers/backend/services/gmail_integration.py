@@ -3,8 +3,10 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import re
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +14,8 @@ from pathlib import Path
 import httpx
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
+from redis import Redis
+from redis.exceptions import RedisError
 
 from config import settings
 from services import google_oauth as google
@@ -19,6 +23,27 @@ from services import google_oauth as google
 MAX_MESSAGE = 25 * 1024 * 1024
 MAX_RESPONSE = 36 * 1024 * 1024
 MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def mailbox_lock(user_id):
+    with Redis.from_url(settings.REDIS_SECURITY_URL, socket_connect_timeout=2, socket_timeout=2) as client:
+        lock = client.lock(f"gmail-sync:{user_id}", timeout=150, blocking=False)
+        try:
+            acquired = lock.acquire()
+        except RedisError:
+            raise HTTPException(503, "Gmail operation coordination is unavailable.") from None
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                try:
+                    lock.release()
+                except RedisError:
+                    # The lease may have expired, or Redis may have gone away.
+                    # Never mask the original result and never delete another lease.
+                    logger.warning("Could not release Gmail mailbox lease")
 
 
 def validate_history_id(value) -> str:
@@ -35,7 +60,9 @@ def gmail_get(access: str):
             try:
                 with client.stream("GET", google.GMAIL + path, params=params) as response:
                     if path == "/history" and response.status_code == 404:
-                        raise HTTPException(409, "Gmail history expired. Disconnect and reconnect Gmail to resume.")
+                        raise HTTPException(409, "Gmail history expired. Use Reconnect Gmail to resume from now.")
+                    if path.startswith("/messages/") and response.status_code == 404:
+                        raise HTTPException(404, "Gmail message is no longer available.")
                     response.raise_for_status()
                     body = bytearray()
                     for chunk in response.iter_bytes():
@@ -110,44 +137,85 @@ def _decode_message(result: dict) -> bytes:
 def sync_mailbox(db, mailbox, user) -> dict:
     from api.email_routes import _queue
 
+    deadline = time.monotonic() + 70
     token = google.provider_token({"grant_type": "refresh_token",
                                   "refresh_token": _refresh_token(mailbox.encrypted_refresh_token)})
     access = token.get("access_token")
     if not isinstance(access, str) or not access:
         raise HTTPException(502, "Gmail returned no access token.")
+    start = cursor = last_id = mailbox.last_history_id
+    count = oversized = removed = 0
+    seen = set()
+    seen_tokens = set()
+    page_token = None
+    more_pending = True
     with gmail_get(access) as read:
-        result = read("/history", startHistoryId=mailbox.last_history_id, historyTypes="messageAdded",
-                      maxResults=10, labelId="INBOX")
-        count, oversized = 0, 0
-        seen = set()
-        cursor = mailbox.last_history_id
-        for entry in result.get("history", []):
-            entry_id = validate_history_id(entry.get("id"))
-            if int(entry_id) <= int(cursor):
-                raise HTTPException(502, "Gmail returned an out-of-order history cursor.")
-            for item in entry.get("messagesAdded", []):
-                message_id = item.get("message", {}).get("id")
-                if not isinstance(message_id, str) or not MESSAGE_ID.fullmatch(message_id):
-                    raise HTTPException(502, "Gmail returned an invalid message identifier.")
-                if message_id in seen:
-                    continue
-                try:
-                    raw = _decode_message(read(f"/messages/{message_id}", format="raw"))
-                except HTTPException as exc:
-                    if exc.status_code != 413:
-                        raise
-                    oversized += 1
+        for _ in range(4):
+            if time.monotonic() >= deadline:
+                break
+            params = {"pageToken": page_token} if page_token else {}
+            result = read("/history", startHistoryId=start, historyTypes="messageAdded",
+                          maxResults=50, labelId="INBOX", **params)
+            entries = result.get("history", [])
+            if not isinstance(entries, list):
+                raise HTTPException(502, "Gmail returned invalid history data.")
+            for entry in entries:
+                entry_id = validate_history_id(entry.get("id") if isinstance(entry, dict) else None)
+                if int(entry_id) < int(last_id):
+                    raise HTTPException(502, "Gmail returned an out-of-order history cursor.")
+                if int(entry_id) == int(start):
+                    continue  # An inclusive replay of the stored bookmark.
+                if int(entry_id) > int(last_id):
+                    cursor, last_id = last_id, entry_id
+                if time.monotonic() >= deadline:
+                    break
+                items = entry.get("messagesAdded", [])
+                if not isinstance(items, list):
+                    raise HTTPException(502, "Gmail returned invalid history data.")
+                for item in items:
+                    message = item.get("message") if isinstance(item, dict) else None
+                    message_id = message.get("id") if isinstance(message, dict) else None
+                    if not isinstance(message_id, str) or not MESSAGE_ID.fullmatch(message_id):
+                        raise HTTPException(502, "Gmail returned an invalid message identifier.")
+                    if message_id in seen:
+                        continue
+                    if time.monotonic() >= deadline:
+                        break
+                    try:
+                        raw = _decode_message(read(f"/messages/{message_id}", format="raw"))
+                    except HTTPException as exc:
+                        if exc.status_code == 413:
+                            oversized += 1
+                        elif exc.status_code == 404:
+                            removed += 1
+                        else:
+                            raise
+                    else:
+                        email_id = collect_email(raw, user.id, mailbox.email_address, f"gmail:{mailbox.google_sub}")
+                        if not _queue(email_id, user, db).get("duplicate"):
+                            count += 1
+                    seen.add(message_id)
                 else:
-                    email_id = collect_email(raw, user.id, mailbox.email_address, f"gmail:{mailbox.google_sub}")
-                    _queue(email_id, user, db)
-                    count += 1
-                seen.add(message_id)
-            cursor = entry_id
-        if not result.get("nextPageToken"):
-            cursor = validate_history_id(result.get("historyId"))
-        if int(cursor) < int(mailbox.last_history_id):
-            raise HTTPException(502, "Gmail returned an older history cursor.")
+                    continue
+                break
+            else:
+                next_token = result.get("nextPageToken")
+                if next_token is None:
+                    high_water = validate_history_id(result.get("historyId"))
+                    if int(high_water) < int(last_id):
+                        raise HTTPException(502, "Gmail returned an older history cursor.")
+                    cursor = high_water
+                    more_pending = False
+                    break
+                if not isinstance(next_token, str) or not 1 <= len(next_token) <= 2048 or next_token in seen_tokens:
+                    raise HTTPException(502, "Gmail returned an invalid history page token.")
+                seen_tokens.add(next_token)
+                page_token = next_token
+                continue
+            break
+        # A truncated response replays the last ID, including any boundary duplicates.
         mailbox.last_history_id = cursor
         mailbox.last_synced_at = datetime.now(timezone.utc)
         db.commit()
-    return {"status": "synced", "messages": count, "oversized": oversized}
+    return {"status": "synced", "messages": count, "oversized": oversized,
+            "removed": removed, "more_pending": more_pending}

@@ -38,12 +38,20 @@ def valid_config():
     services["nginx"] = {"environment": {"REQUIRE_REAL_CERT": "true"}, "read_only": True,
         "volumes": [{"type": "bind", "source": "/fixture/certs", "target": "/etc/nginx/certs", "read_only": True}],
         "tmpfs": ["/var/cache/nginx:rw", "/var/run:rw", "/tmp:rw", "/var/log/nginx:rw"]}
-    services["scythe_sandbox_runner"] = {"environment": {"ENVIRONMENT": "production", "SANDBOX_IMAGE": "sha256:" + "a" * 64}}
+    services["scythe_sandbox_runner"] = {"environment": {"ENVIRONMENT": "production", "SANDBOX_IMAGE": "sha256:" + "a" * 64,
+                                                         "MAX_CONCURRENT_DETONATIONS": "2"}}
     return {"services": services}
 
 
 def test_valid_static_production_invariants():
     assert production.validate_config(valid_config()) == []
+
+
+@pytest.mark.parametrize("slots", ["0", "-1", "", "many"])
+def test_production_requires_positive_browser_concurrency(slots):
+    config = valid_config()
+    config["services"]["scythe_sandbox_runner"]["environment"]["MAX_CONCURRENT_DETONATIONS"] = slots
+    assert any("browser concurrency" in error for error in production.validate_config(config))
 
 
 def test_postgres_superuser_secret_is_read_from_native_compose_environment():

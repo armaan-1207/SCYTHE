@@ -5,7 +5,8 @@
 # ===================================================
 
 # --- Build stage: install Python deps ---
-FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS builder
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS python-runtime
+FROM python-runtime AS builder
 
 WORKDIR /app
 
@@ -21,7 +22,7 @@ RUN pip install --no-cache-dir --require-hashes --prefix=/install -r requirement
 
 
 # --- Runtime stage: minimal, non-root ---
-FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS runtime
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
 
 # Security: non-root user
 RUN groupadd --gid 10001 scythe \
@@ -29,17 +30,19 @@ RUN groupadd --gid 10001 scythe \
 
 WORKDIR /app
 
-# Runtime system deps only — docker-cli removed, this image never
-# talks to docker_socket_proxy (only celery_worker does — see
-# backend/Dockerfile.worker)
+# The API runs its own entrypoint and does not use Canonical's Pebble.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-    libpq5 libgomp1 gosu \
+    ca-certificates libexpat1 libbz2-1.0 libffi8 libgdbm6t64 liblzma5 libreadline8t64 \
+    libsqlite3-0 libssl3t64 libpq5 libgomp1 gosu \
+    && rm -f /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy installed packages from builder
+COPY --from=python-runtime /usr/local /usr/local
 COPY --from=builder /install /usr/local
+# Native model inference runs in the dedicated models worker.
 RUN python -m pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==84.0.0 wheel==0.48.0 \
-    && python -m pip uninstall -y pip
+    && python -m pip uninstall -y lightgbm pip \
+    && python -c "import psycopg2, ssl, sqlite3"
 
 # Copy application source
 COPY --chown=scythe:scythe . .

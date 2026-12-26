@@ -5,6 +5,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from database.database import get_db
 from database.models import User, Scan
@@ -16,6 +17,7 @@ from schemas.stage2 import Stage2Request, Stage2Response
 from schemas.full_scan import FullScanRequest, FullScanResponse
 
 from services.quickscan import run_quickscan
+from services.heavy_admission import admit_heavy_scan
 from services.stage2_analysis import run_stage2_analysis, _validate_scan_id, _scan_dir
 from services.manual_url_scan_service import run_manual_url_scan
 from services.manual_file_scan_service import queue_manual_file_scan
@@ -108,6 +110,14 @@ def full_scan(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    with admit_heavy_scan(current_user.id, db) as retain:
+        result = _run_full_scan(payload, db, current_user)
+        if result.status == "QUEUED":
+            retain(result.scan_id)
+        return result
+
+
+def _run_full_scan(payload, db, current_user):
     url_str = str(payload.url)
     
     # 1. Quick cache check
@@ -201,7 +211,10 @@ def stage2_scan(
         )
 
     try:
-        result = run_stage2_analysis(payload=payload, user=current_user, db=db)
+        with admit_heavy_scan(current_user.id, db) as retain:
+            result = run_stage2_analysis(payload=payload, user=current_user, db=db)
+            if result.status == "QUEUED":
+                retain(result.scan_id)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except HTTPException:
@@ -245,7 +258,7 @@ def manual_url_scan(
     Quick: returns full verdict immediately.
     Deep:  returns job_id for WebSocket polling.
     """
-    try:
+    def run():
         return run_manual_url_scan(
             url=url,
             scan_type=scan_type,
@@ -255,6 +268,15 @@ def manual_url_scan(
             user=current_user,
             db=db,
         )
+
+    try:
+        if scan_type.strip().lower() == "deep":
+            with admit_heavy_scan(current_user.id, db) as retain:
+                result = run()
+                if result.get("status") == "QUEUED":
+                    retain(result["scan_id"])
+                return result
+        return run()
     except HTTPException:
         raise
     except Exception:
@@ -295,12 +317,15 @@ async def manual_file_scan(
         )
 
     try:
-        return queue_manual_file_scan(
-            filename=file.filename or "uploaded_file",
-            content=content,
-            user=current_user,
-            db=db,
-        )
+        def enqueue():
+            with admit_heavy_scan(current_user.id, db) as retain:
+                result = queue_manual_file_scan(filename=file.filename or "uploaded_file", content=content,
+                                                user=current_user, db=db)
+                if result.get("status") == "file_analysis_queued":
+                    retain(result["scan_id"])
+                return result
+
+        return await run_in_threadpool(enqueue)
     except HTTPException:
         raise
     except Exception:

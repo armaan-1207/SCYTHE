@@ -147,6 +147,9 @@ def validate_config(config):
     runner = services.get("scythe_sandbox_runner", {}).get("environment", {})
     if runner.get("ENVIRONMENT") != "production":
         errors.append("sandbox runner: production checks must be enabled")
+    browser_slots = str(runner.get("MAX_CONCURRENT_DETONATIONS", ""))
+    if not re.fullmatch(r"[1-9][0-9]*", browser_slots):
+        errors.append("sandbox runner: browser concurrency must be a positive integer")
     if not re.search(r"(?:@|^)sha256:[a-fA-F0-9]{64}$", runner.get("SANDBOX_IMAGE", "")):
         errors.append("sandbox runner: immutable sandbox image digest is required")
     return errors

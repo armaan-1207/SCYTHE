@@ -156,11 +156,13 @@ def test_bad_inputs_never_create_final_release(package_inputs, problem):
 
 
 def test_failed_runtime_verification_preserves_staging_without_finalizing(package_inputs, monkeypatch):
-    class InvalidRuntime:
-        @staticmethod
-        def verify_release(*_):
-            raise ValueError("fixture verification failure")
-    monkeypatch.setattr(builder, "runtime_module", lambda: InvalidRuntime)
+    runtime = builder.runtime_module()
+
+    def reject_staged_release(*_):
+        raise ValueError("fixture verification failure")
+
+    monkeypatch.setattr(runtime, "verify_release", reject_staged_release)
+    monkeypatch.setattr(builder, "runtime_module", lambda: runtime)
     with pytest.raises(ValueError, match="verification failure"):
         builder.build_release(*package_inputs)
     output = package_inputs[-1]

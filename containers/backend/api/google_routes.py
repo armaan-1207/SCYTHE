@@ -111,8 +111,8 @@ def google_signin_finish(payload: Ticket, request: Request, response: Response, 
 
 
 @router.post("/api/email/google/connect")
-def gmail_connect(response: Response, user: User = Depends(get_current_user)):
-    url, binding = google.begin("gmail", str(user.id), user.token_version)
+def gmail_connect(response: Response, resume_from_now: bool = False, user: User = Depends(get_current_user)):
+    url, binding = google.begin("gmail", str(user.id), user.token_version, resume_from_now=resume_from_now)
     response.headers.update(NO_STORE)
     _cookie(response, "gmail", binding, 600)
     return {"authorization_url": url}
@@ -138,6 +138,7 @@ def gmail_callback(request: Request, state: str = Query("", max_length=128),
         return _handoff("gmail", MAIL_PAGE, {
             "user_id": session["user_id"], "tv": session["tv"], "sub": claims["sub"], "email": claims["email"],
             "refresh": google.cipher().encrypt(raw.encode()).decode(), "history": history,
+            "resume_from_now": session.get("resume_from_now") is True,
         })
     except HTTPException:
         return _redirect(f"{MAIL_PAGE}#google_error")
@@ -146,27 +147,33 @@ def gmail_callback(request: Request, state: str = Query("", max_length=128),
 @router.post("/api/email/google/finish")
 def gmail_finish(payload: Ticket, request: Request, response: Response, db: Session = Depends(get_db),
                  user: User = Depends(get_current_user)):
+    from services.gmail_integration import mailbox_lock
+
     if not google.enabled("gmail"):
         raise HTTPException(503, "Google integration is not configured.")
-    data = _finish(request, response, "gmail", payload)
-    if (data["user_id"], data["tv"]) != (str(user.id), user.token_version):
-        raise HTTPException(403, "Gmail authorization belongs to a different session.")
-    mailbox = db.query(ConnectedMailbox).filter_by(user_id=user.id).with_for_update().first()
-    if mailbox is None:
-        mailbox = ConnectedMailbox(user_id=user.id)
-        db.add(mailbox)
-    if mailbox.google_sub != data["sub"]:
-        mailbox.last_history_id = data["history"]
-        mailbox.last_synced_at = None
-    mailbox.google_sub = data["sub"]
-    mailbox.email_address = data["email"]
-    mailbox.encrypted_refresh_token = data["refresh"]
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(409, "Gmail was connected concurrently. Refresh your mailbox status.") from None
-    return {"connected": True, "email_address": mailbox.email_address}
+    with mailbox_lock(user.id) as acquired:
+        if not acquired:
+            raise HTTPException(409, "A Gmail operation is running. Wait briefly and reconnect again.")
+        data = _finish(request, response, "gmail", payload)
+        if (data["user_id"], data["tv"]) != (str(user.id), user.token_version):
+            raise HTTPException(403, "Gmail authorization belongs to a different session.")
+        mailbox = db.query(ConnectedMailbox).filter_by(user_id=user.id).with_for_update().first()
+        if mailbox is None:
+            mailbox = ConnectedMailbox(user_id=user.id)
+            db.add(mailbox)
+        if (mailbox.google_sub != data["sub"]
+                or (data.get("resume_from_now") is True and int(data["history"]) > int(mailbox.last_history_id))):
+            mailbox.last_history_id = data["history"]
+            mailbox.last_synced_at = None
+        mailbox.google_sub = data["sub"]
+        mailbox.email_address = data["email"]
+        mailbox.encrypted_refresh_token = data["refresh"]
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409, "Gmail was connected concurrently. Refresh your mailbox status.") from None
+        return {"connected": True, "email_address": mailbox.email_address}
 
 
 @router.get("/api/email/google/status")
@@ -190,12 +197,15 @@ def gmail_sync(db: Session = Depends(get_db), user: User = Depends(get_current_u
 
 @router.delete("/api/email/google/disconnect")
 def gmail_disconnect(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    from services.gmail_integration import revoke_gmail
+    from services.gmail_integration import mailbox_lock, revoke_gmail
 
-    mailbox = db.query(ConnectedMailbox).filter_by(user_id=user.id).with_for_update().first()
-    if mailbox is None:
-        return {"connected": False, "google_revoked": None}
-    encrypted = mailbox.encrypted_refresh_token
-    db.delete(mailbox)
-    db.commit()
-    return {"connected": False, "google_revoked": revoke_gmail(encrypted)}
+    with mailbox_lock(user.id) as acquired:
+        if not acquired:
+            raise HTTPException(409, "A Gmail operation is running. Wait briefly and try again.")
+        mailbox = db.query(ConnectedMailbox).filter_by(user_id=user.id).with_for_update().first()
+        if mailbox is None:
+            return {"connected": False, "google_revoked": None}
+        encrypted = mailbox.encrypted_refresh_token
+        db.delete(mailbox)
+        db.commit()
+        return {"connected": False, "google_revoked": revoke_gmail(encrypted)}

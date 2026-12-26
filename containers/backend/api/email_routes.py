@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -16,6 +17,7 @@ from auth.dependencies import get_current_user
 from config import settings
 from database.database import get_db
 from database.models import Scan, User
+from services.heavy_admission import admit_heavy_scan
 from websocket.websocket_manager import report_is_visible
 
 logger = logging.getLogger(__name__)
@@ -49,7 +51,7 @@ def _authorize_email_artifact(email_id: str, current_user: User) -> None:
         raise HTTPException(403, "Email ownership could not be established.")
 
 
-def _queue(email_id: str, owner: User, db: Session) -> dict:
+def _queue(email_id: str, owner: User, db: Session, *, reservation=None) -> dict:
     # Shared-volume lock serializes duplicate delivery across API workers. The OS
     # releases it on worker exit; no stale Redis/file lease can block later retries.
     directory = Path(SHARED_DIR) / "emails" / email_id
@@ -59,7 +61,7 @@ def _queue(email_id: str, owner: User, db: Session) -> dict:
         import fcntl
         with (directory / ".ingest.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return _queue_locked(email_id, owner, db)
+            return _queue_locked(email_id, owner, db, reservation=reservation)
     except ImportError:
         # Cross-platform fallback for Windows where fcntl is not available (M34)
         try:
@@ -67,17 +69,17 @@ def _queue(email_id: str, owner: User, db: Session) -> dict:
             with (directory / ".ingest.lock").open("a") as lock:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
                 try:
-                    return _queue_locked(email_id, owner, db)
+                    return _queue_locked(email_id, owner, db, reservation=reservation)
                 finally:
                     try:
                         msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
                     except OSError:
                         pass
         except (ImportError, OSError):
-            return _queue_locked(email_id, owner, db)
+            return _queue_locked(email_id, owner, db, reservation=reservation)
 
 
-def _queue_locked(email_id: str, owner: User, db: Session) -> dict:
+def _queue_locked(email_id: str, owner: User, db: Session, *, reservation=None) -> dict:
     from services.email_investigation import run_email_investigation
     if not _read(email_id, "parsed.json"):
         raise HTTPException(422, "Parsed email is missing or invalid.")
@@ -88,24 +90,23 @@ def _queue_locked(email_id: str, owner: User, db: Session) -> dict:
     # timed-out/cancelled attempt by duplicate delivery or a repeated click.
     if scan:
         return {"email_id": email_id, "scan_id": scan.id, "status": scan.status, "duplicate": True}
-    if scan is None:
+    with (nullcontext(reservation) if reservation is not None else admit_heavy_scan(owner.id, db)) as retain:
         scan = Scan(id=str(uuid.uuid4()), user_id=owner.id, status="email_analysis_queued", url=None)
         db.add(scan)
-    else:
-        scan.status = "email_analysis_queued"
-    db.commit()
-    ownership["scan_id"] = scan.id
-    path = Path(SHARED_DIR) / "emails" / email_id / "owner.json"
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(ownership), encoding="utf-8")
-    os.replace(temporary, path)
-    try:
-        result = run_email_investigation(email_id)
-    except Exception:
-        scan.status = "email_dispatch_failed"
         db.commit()
-        raise
-    return {**result, "scan_id": scan.id}
+        ownership["scan_id"] = scan.id
+        path = Path(SHARED_DIR) / "emails" / email_id / "owner.json"
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(ownership), encoding="utf-8")
+        os.replace(temporary, path)
+        try:
+            result = run_email_investigation(email_id)
+        except Exception:
+            scan.status = "email_dispatch_failed"
+            db.commit()
+            raise
+        retain(scan.id)
+        return {**result, "scan_id": scan.id}
 
 
 @email_router.post("/ingest")
@@ -206,8 +207,12 @@ async def upload_email(request: Request, db: Session = Depends(get_db), current_
         if len(chunk) > MAX_MESSAGE - len(raw):
             raise HTTPException(413, "Email exceeds the 25 MiB collection limit.")
         raw.extend(chunk)
-    email_id = await run_in_threadpool(collect_email, bytes(raw), str(current_user.id), current_user.email, "upload")
-    return await run_in_threadpool(_queue, email_id, current_user, db)
+    def collect_and_queue():
+        with admit_heavy_scan(current_user.id, db) as retain:
+            email_id = collect_email(bytes(raw), str(current_user.id), current_user.email, "upload")
+            return _queue(email_id, current_user, db, reservation=retain)
+
+    return await run_in_threadpool(collect_and_queue)
 
 
 @email_router.get("/{email_id}")

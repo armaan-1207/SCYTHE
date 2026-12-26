@@ -10,10 +10,11 @@ import json
 from pathlib import Path
 import subprocess
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from PIL import Image
 from train_fusion_v33 import (DEFAULT_HOLDOUT_PATH, TRAINING_PARTITION_BUCKETS, HoldoutGuard,
-                             domain_partition_bucket, extract_registrable_domain, normalize_url)
+                             domain_partition_bucket, extract_registrable_domain, normalize_url, strip_www_url)
 from services.model_release import _retired_domain_digests
 from services.release_components import standardize
 
@@ -43,6 +44,14 @@ def digest(payload):
     return hashlib.sha256(payload).hexdigest()
 
 
+def capture_identity_matches(metadata, requested_url):
+    try:
+        capture_id = metadata['capture_id']
+        return str(UUID(capture_id, version=4)) == capture_id and metadata['requested_url'] == requested_url
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
 def collect(seed):
     try:
         process = subprocess.run(
@@ -60,13 +69,20 @@ def main():
     parser.add_argument('seed_manifest', type=Path)
     parser.add_argument('--inventory', type=Path, action='append', required=True)
     parser.add_argument('--exclusions', type=Path, action='append', required=True)
+    parser.add_argument('--max-captures', type=int, help='Cap admitted targets for this pilot')
     args = parser.parse_args()
+    if args.max_captures is not None and args.max_captures < 1:
+        parser.error('--max-captures must be positive')
     guard = HoldoutGuard(DEFAULT_HOLDOUT_PATH)
     retired = _retired_domain_digests()
     for path in args.exclusions:
         inventory = json.loads(path.read_text(encoding='utf-8-sig'))
         guard.domains.update(inventory['registrable_domains'])
-        guard.urls.update(inventory.get('canonical_urls', []))
+        for raw in inventory.get('canonical_urls', []):
+            canonical = normalize_url(raw)
+            if canonical:
+                guard.urls.add(canonical)
+                guard.www_stripped_urls.add(strip_www_url(canonical))
     known_images, known_domains = set(), set()
     for path in args.inventory:
         for line in path.read_text(encoding='utf-8-sig').splitlines():
@@ -74,11 +90,14 @@ def main():
             known_domains.add(extract_registrable_domain(row.get('canonical_url', '')))
             known_images.add((row.get('image') or {}).get('sha256'))
 
+    def protected(url):
+        domain = extract_registrable_domain(url)
+        return not domain or digest(domain.encode()) in retired or guard.is_url_blocked(url)
+
     def eligible(url):
         domain = extract_registrable_domain(url)
         return (domain and domain_partition_bucket(domain) in TRAINING_PARTITION_BUCKETS
-                and domain not in known_domains and digest(domain.encode()) not in retired
-                and not guard.is_url_blocked(url))
+                and domain not in known_domains and not protected(url))
 
     seeds = json.loads(args.seed_manifest.read_text(encoding='utf-8-sig'))
     args.output.mkdir(parents=True, exist_ok=False)
@@ -90,14 +109,20 @@ def main():
         original = seed['seed_url']
         url = normalize_url(original)
         domain = extract_registrable_domain(url or '')
-        if not url or not eligible(url) or domain in selected_domains:
-            reason = 'duplicate_seed_domain' if domain in selected_domains else 'seed_outside_development_inventory'
+        reason = None
+        if not url or urlsplit(original).scheme not in {'http', 'https'}:
+            reason = 'invalid_seed_url'
+        elif not eligible(url):
+            reason = 'seed_outside_development_inventory'
+        elif domain in selected_domains:
+            reason = 'duplicate_seed_domain'
+        elif args.max_captures is not None and len(selected) >= args.max_captures:
+            reason = 'pilot_capture_limit'
+        if reason:
             rejected.append({**seed, 'purpose': 'development_only', 'status': 'seed_excluded', 'reason': reason})
             exclusions[f"{seed['label']}:seed_excluded:{reason}"] += 1
             continue
         # Keep the publisher's query and navigation fragment intact in capture.
-        if urlsplit(original).scheme not in {'http', 'https'}:
-            raise ValueError('seed URL must explicitly use HTTP or HTTPS')
         selected_domains.add(domain)
         selected.append(seed)
 
@@ -118,11 +143,14 @@ def main():
                 html = result['html'].encode('utf-8')
                 image_sha = digest(png)
                 domain = extract_registrable_domain(final or '')
-                if not final or not eligible(final) or domain != extract_registrable_domain(seed['seed_url']):
+                redirect_chain = metadata['http_redirect_chain']
+                if (not final or not eligible(final) or domain != extract_registrable_domain(seed['seed_url'])
+                        or any(protected(url) for url in redirect_chain)):
                     record.update(status='excluded', reason='redirect_or_protected_domain')
                 elif image_sha in known_images or guard.is_image_blocked(image_sha):
                     record.update(status='excluded', reason='duplicate_or_protected_image')
-                elif image_sha != metadata['screenshot_sha256'] or digest(html) != metadata['html_sha256']:
+                elif (not capture_identity_matches(metadata, seed['seed_url'])
+                      or image_sha != metadata['screenshot_sha256'] or digest(html) != metadata['html_sha256']):
                     record.update(status='excluded', reason='evidence_hash_mismatch')
                 else:
                     try:
