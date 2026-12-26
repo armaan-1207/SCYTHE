@@ -43,3 +43,16 @@ The release-builder regression in the scripts suite was reproduced locally and f
 Azure rejected South India under the subscription region policy. The private staging VM was provisioned in India South Central as `scythe-staging` in `scythe-staging-rg`, using `Standard_D4as_v4` with 4 vCPU, 16 GiB RAM and a 64 GB Standard SSD OS disk. Retail compute was ₹16.91/hour before storage, traffic, taxes or credits. The VM uses no public IP. Docker and Compose were installed and verified. Application secrets and a staging-only CA were generated on the VM. Use the Azure control plane for operations while this host is private. Check power state after deallocation. Storage charges may continue.
 
 Before starting the runner, apply `scripts/setup_host_firewall.sh` to the actual sandbox subnet and verify that the runner passes its metadata isolation check. Reapply these rules after a host restart and verify again. The source checkout was kept in a root-only directory. Bind-mounted public dashboard assets and the PostgreSQL init script need read access inside their containers, so preserve readable modes on those files while keeping `.env` and private keys restricted. Azure denied the automatic shutdown schedule on this subscription. Use explicit deallocation after each staging session.
+
+### First Azure staging result
+
+All 11 enabled services started after the firewall rules and database bootstrap were corrected. The test used six concurrent clients, a private HTTPS listener on the VM, operator test accounts and a SCYTHE-owned Vercel fixture. Model release was disabled.
+
+| Request | Count | HTTP results | p95 |
+| --- | ---: | --- | ---: |
+| Nginx health, separate run | 60 | 60 HTTP 200 | 17 ms |
+| Scan history | 12 | 12 HTTP 200 | 88 ms |
+| Quick scan | 12 | 12 HTTP 200 | 897 ms |
+| Full scan submission | 6 | 2 HTTP 200, 4 HTTP 503 | 5.47 s |
+
+The mixed run lasted 6.55 seconds and measured 4.58 HTTP requests per second. The harness classifies `503` during full-scan submissions as expected by status code. Response bodies and job completion were outside this run, so the four responses do not establish the cause of rejection or completion of the two accepted scans. Before setting the public capacity limit, verify the full response and `Retry-After` behavior, track accepted jobs through their reports and measure a sustained workload with runtime and queue metrics.
