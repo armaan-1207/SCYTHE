@@ -36,7 +36,7 @@ The deployment and model release checklist is in the [team handoff](SCYTHE_TEAM_
 
 ## Branch verification
 
-The release-builder regression in the scripts suite was reproduced locally and fixed by mocking only final staged verification while retaining the real policy checks. The full scripts suite then passed with 197 tests and one skip. The corrected branch still requires a fresh GitHub Actions run before merge. [Historical failing run](https://github.com/armaan-1207/SCYTHE/actions/runs/51631308722)
+The release-builder regression was reproduced locally and fixed by mocking only final staged verification while retaining the real policy checks. Local verification passed 197 script tests (one skipped), 444 backend and offline email tests (three skipped), and 21 sandbox tests. Changed-file lint, extension authentication checks, and the configured source-security scans passed. The corrected branch still requires a fresh GitHub Actions run before merge. [Historical failing run](https://github.com/armaan-1207/SCYTHE/actions/runs/51631308722)
 
 ## Private staging instance
 
@@ -55,4 +55,24 @@ All 11 enabled services started after the firewall rules and database bootstrap 
 | Quick scan | 12 | 12 HTTP 200 | 897 ms |
 | Full scan submission | 6 | 2 HTTP 200, 4 HTTP 503 | 5.47 s |
 
-The mixed run lasted 6.55 seconds and measured 4.58 HTTP requests per second. The harness classifies `503` during full-scan submissions as expected by status code. Response bodies and job completion were outside this run, so the four responses do not establish the cause of rejection or completion of the two accepted scans. Before setting the public capacity limit, verify the full response and `Retry-After` behavior, track accepted jobs through their reports and measure a sustained workload with runtime and queue metrics.
+The mixed run lasted 6.55 seconds and measured 4.58 HTTP requests per second. The original run counted HTTP responses and did not track report completion. The runner logs later showed four admissions rejected at the two-slot browser limit, corresponding to the four full-scan HTTP 503s.
+
+### Full-scan backpressure
+
+`POST /api/scans/full` now returns HTTP 503 with `Retry-After: 5` when the isolated runner rejects capture admission. The delay is guidance; the next request can still find both slots occupied. A client can wait at least the advertised delay, add jitter, and use a bounded retry count. After receiving a scan ID, poll that report instead of resubmitting the scan. A 503 without this hint can represent another capture failure. Each submission runs the v10 quick precheck before capture, so a repeated submission can create another quick-scan history entry even though rejected captures do not enqueue a deep job.
+
+### Sustained private staging run
+
+On 27 December 2026 IST, the rebuilt backend was exercised over VM-local HTTPS against the team’s Vercel fixture. The workload sent one quick or history request every two seconds for 120 seconds and one full scan every 20 seconds. The runner retained its two slots and model release was disabled.
+
+| Path | Result | Latency |
+| --- | --- | --- |
+| Quick scans | 30 of 30 HTTP 200 | p95 439 ms |
+| History | 30 of 30 HTTP 200 | p95 19 ms |
+| Full scans | 6 of 6 accepted and completed | 13.0–14.2 s through readable risk report |
+
+A separate six-client burst from the same IP produced three accepted full scans across 11 attempts. Five attempts received browser-capacity HTTP 503 with the five-second retry hint. Three attempts received HTTP 429 without a hint and stopped. One initially rejected request recovered and completed. The three burst reports took 115.6–121.1 seconds from the first attempt. All nine completed reports returned `UNKNOWN` with `is_placeholder=true`. All nine cross-account report requests returned 404.
+
+The follow-up Nginx change adds `Retry-After: 6` to proxy-generated heavy-route rate-limit responses. An isolated local proxy test confirmed the hint and existing security headers on five rate-limit responses, and no proxy retry hint on six upstream authentication failures. The API exposes its retry hint to allowed cross-origin browser clients. With both changes deployed, a second six-client Azure burst completed all six reports across 15 attempts. The client allowed at most five attempts per scan with staggered waits. Every rejected attempt had guidance: six HTTP 503 responses advertised five seconds and three HTTP 429 responses advertised six seconds. Reports took 164.7–168.3 seconds including retries and returned `UNKNOWN` with `is_placeholder=true`. All six cross-account report requests returned 404.
+
+These results support the tested paced workload and show that bounded retries can recover this burst. The nearly three-minute burst completion makes the tested workload unsuitable as an interactive latency target. Resource peaks, public shared-network behavior, longer soak runs and qualified-model capacity still require measurement.
