@@ -1,6 +1,7 @@
 # Isolated CPU inference worker. Research dependencies stay out of the API and
 # normal Celery worker images. This worker consumes only the `shadow` queue.
-FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS builder
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS python-runtime
+FROM python-runtime AS builder
 WORKDIR /app
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     build-essential libpq-dev gcc \
@@ -15,14 +16,17 @@ RUN python -m venv /opt/inference \
     && /opt/inference/bin/python -m pip check \
     && /opt/inference/bin/python -m pip uninstall -y pip
 
-FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS runtime
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
 RUN groupadd --gid 10001 scythe \
     && useradd --uid 10001 --gid scythe --shell /bin/bash --create-home scythe
 WORKDIR /app
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-    git libpq5 libgomp1 openssl gosu \
+    ca-certificates libexpat1 libbz2-1.0 libffi8 libgdbm6t64 liblzma5 libreadline8t64 \
+    libsqlite3-0 libssl3t64 git libpq5 libgomp1 openssl gosu \
+    && rm -f /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/*
 RUN git config --system --add safe.directory /opt/scythe/mobileclip-dataset/vendor/ml-mobileclip
+COPY --from=python-runtime /usr/local /usr/local
 COPY --from=builder /opt/inference /opt/inference
 RUN python -m pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==84.0.0 wheel==0.48.0 \
     && python -m pip uninstall -y pip

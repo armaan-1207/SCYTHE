@@ -52,10 +52,23 @@ database downloaded on 26 December. Run the full staging workflow before
 deployment. These scans apply to the recorded image IDs.
 
 The newer ordinary worker `ccbd338cccb4` also passed the refreshed High/Critical
-scan after removing LightGBM from its runtime. Model inference still requires
-LightGBM. The Ubuntu inference prototype reported one High finding,
-CVE-2026-92786, with no fixed version listed. The Ubuntu browser prototype
-passed the refreshed scan. Its rendering parity gate remains open.
+scan after removing LightGBM from its runtime. The source-built Ubuntu inference
+image `6f85f902207e` passed its dependency contract and non-root import smoke.
+Trivy 0.76.1 with its 26 December 2026 database reported one High finding
+and zero Critical findings, down from 82 High for the Debian build. The remaining
+finding is CVE-2026-92786 in LightGBM 4.6.0, with no fixed version listed.
+The inference images gave identical v33 MobileCLIP embedding hashes and visual
+probabilities on two fixture screenshots, and identical URL, quick, and deep
+LightGBM predictions on two fixed feature vectors per classifier.
+The inference runtime accepts checksum-verified local artifacts and does ordinary
+probability scoring. The High/Critical image gate includes this advisory.
+The Ubuntu browser prototype passed the refreshed scan. Both browser bases passed the checked-in offline
+glyph coverage test for all seven script samples. On the same 960 × 780
+fixture, 16,478 pixels differed (2.20%). The frozen v33 visual head scored
+the Debian screenshot 0.444791 and the Ubuntu screenshot 0.425802 using the
+same inference runtime. The browser runtime remains on its current base
+pending representative screenshot scoring parity or model requalification.
+Raw scan and parity outputs are under TEMP in `scythe-dec26-browser-parity`.
 
 ## 1. Executive Summary
 
