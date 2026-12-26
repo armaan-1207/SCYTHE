@@ -162,9 +162,11 @@ jobs:
           printf 'SANDBOX_IMAGE=%s\n' "$pin" >> "$GITHUB_ENV"
       - name: Build application stack
         id: app-build
+        env:
+          COMPOSE_PARALLEL_LIMIT: "1"
         run: >-
           docker compose build backend celery_worker celery_beat celery_shadow_worker
-          celery_model_worker scythe_sandbox_runner nginx redis redis_security docker_socket_proxy
+          celery_model_worker scythe_sandbox_runner nginx redis docker_socket_proxy
           postgres clamav sandbox_net_holder
       - name: Start disposable development stack
         run: docker compose up -d --wait --wait-timeout 600
