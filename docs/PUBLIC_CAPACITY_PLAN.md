@@ -37,3 +37,7 @@ The deployment and model release checklist is in the [team handoff](SCYTHE_TEAM_
 ## Branch verification
 
 The release-builder regression in the scripts suite was reproduced locally and fixed by mocking only final staged verification while retaining the real policy checks. The full scripts suite then passed with 197 tests and one skip. The corrected branch still requires a fresh GitHub Actions run before merge. [Historical failing run](https://github.com/armaan-1207/SCYTHE/actions/runs/51631308722)
+
+## Private staging instance
+
+Azure rejected South India under the subscription region policy. The private staging VM was provisioned in India South Central as `scythe-staging` in `scythe-staging-rg`, using `Standard_D4as_v4` with 4 vCPU, 16 GiB RAM and a 64 GB Standard SSD OS disk. Retail compute was ₹16.91/hour before storage, traffic, taxes or credits. The VM uses no public IP. Docker and Compose were installed and verified. Application secrets and a staging-only CA were generated on the VM. Use the Azure control plane for operations while this host is private. Check power state after deallocation. Storage charges may continue.
