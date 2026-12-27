@@ -14,7 +14,8 @@ RUN python -m venv /opt/inference \
     && /opt/inference/bin/python -m pip install --no-cache-dir -r requirements.shadow.txt \
     && /opt/inference/bin/python -m pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==84.0.0 wheel==0.48.0 \
     && /opt/inference/bin/python -m pip check \
-    && /opt/inference/bin/python -m pip uninstall -y pip
+    && /opt/inference/bin/python -m pip uninstall -y lightgbm pip \
+    && /opt/inference/bin/python -c "import importlib.util; assert importlib.util.find_spec('lightgbm') is None"
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
 RUN groupadd --gid 10001 scythe \

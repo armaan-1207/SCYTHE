@@ -203,12 +203,16 @@ def _url_score(root, descriptor, contract, raw_url):
     path = _contained(root, descriptor["artifact_file"])
     key = (str(path), descriptor["artifact_sha256"])
     backend = contract.get("scoring_backend")
-    if backend == "lightgbm_native_booster":
-        import lightgbm
+    if backend in {"lightgbm_native_booster", "lightgbm_numeric_json_v1"}:
         import numpy as np
         if contract_features not in (FEATURE_NAMES_V1, FEATURE_NAMES_V2, FEATURE_NAMES_V3, FEATURE_NAMES_V4, FEATURE_NAMES):
             raise ValueError("url_contract_mismatch")
+        key = (key, backend, contract_features)
+        if key not in _NATIVE_CACHE and backend == "lightgbm_numeric_json_v1":
+            from services.numeric_booster import load_numeric_booster
+            _NATIVE_CACHE[key] = load_numeric_booster(path, contract_features, allow_generic=True)
         if key not in _NATIVE_CACHE:
+            import lightgbm
             model = lightgbm.Booster(model_file=str(path))
             feature_names = tuple(model.feature_name())
             expected_generic = tuple(f"Column_{i}" for i in range(len(contract_features)))

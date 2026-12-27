@@ -20,6 +20,7 @@ from config import settings
 from database.database import get_db_session
 from database.models import Scan
 from services.model_features.url_features import FEATURE_NAMES, build_url_feature_vector
+from services.numeric_booster import BACKEND, load_numeric_booster
 from tasks import validate_scan_id
 
 logger = logging.getLogger(__name__)
@@ -111,7 +112,7 @@ def _score_url(raw_url: str) -> dict:
         bundle, hashes = _verify_bundle(
             settings.SHADOW_LIGHTGBM_BUNDLE_DIR,
             settings.SHADOW_LIGHTGBM_CHECKSUMS_SHA256,
-            {"classifier.txt", "feature_contract.json", "threshold.json", "run_manifest.json"},
+            {"feature_contract.json", "threshold.json", "run_manifest.json"},
         )
         contract = json.loads((bundle / "feature_contract.json").read_text(encoding="utf-8"))
         manifest = json.loads((bundle / "run_manifest.json").read_text(encoding="utf-8"))
@@ -119,20 +120,24 @@ def _score_url(raw_url: str) -> dict:
                 or manifest.get("model_version") != model_version
                 or contract.get("positive_label") != 1
                 or contract.get("status") != "experimental_only"
-                or contract.get("scoring_backend") != "lightgbm_native_booster"
+                or contract.get("scoring_backend") not in {BACKEND, "lightgbm_native_booster"}
                 or tuple(contract.get("features", ())) != FEATURE_NAMES):
             raise ValueError("contract_mismatch")
-        # The shadow bundle uses LightGBM's native text model, avoiding a
-        # scikit-learn pickle-version dependency for this URL-only scorer.
-        import lightgbm
-        import numpy as np
+        if contract["scoring_backend"] == BACKEND:
+            name, artifact_format = "classifier.numeric.json", BACKEND
+            if name not in hashes:
+                raise ValueError("contract_mismatch")
+            classifier = load_numeric_booster(bundle / name, FEATURE_NAMES, allow_generic=True)
+            probability = classifier.probability(result["values"])
+        else:
+            name, artifact_format = "classifier.txt", "lightgbm_native_text"
+            if name not in hashes:
+                raise ValueError("contract_mismatch")
+            import lightgbm
+            import numpy as np
 
-        classifier = lightgbm.Booster(model_file=str(bundle / "classifier.txt"))
-        vector = np.asarray([result["values"]], dtype=np.float64)
-        probabilities = np.asarray(classifier.predict(vector), dtype=np.float64)
-        if probabilities.shape != (1,):
-            raise ValueError("contract_mismatch")
-        probability = float(probabilities[0])
+            classifier = lightgbm.Booster(model_file=str(bundle / name))
+            probability = float(classifier.predict(np.asarray([result["values"]], dtype=np.float64), num_threads=1)[0])
         if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
             raise ValueError("inference_failed")
         return {
@@ -141,8 +146,8 @@ def _score_url(raw_url: str) -> dict:
             "status": "observed",
             "phishing_probability": probability,
             "artifact_hashes": {"checksums_sha256": _sha256(bundle / "checksums.sha256"),
-                                "classifier_sha256": hashes["classifier.txt"],
-                                "classifier_format": "lightgbm_native_text"},
+                                "classifier_sha256": hashes[name],
+                                "classifier_format": artifact_format},
             "error_reason": None,
         }
     except ValueError as exc:

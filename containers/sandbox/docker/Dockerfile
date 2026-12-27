@@ -6,27 +6,20 @@
 # per job, or `docker exec` against a running instance — see
 # ../DOCKER_ARCHITECTURE_IDEATION.md for the two options) and reads the
 # output back off a shared Docker volume.
-FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS python-runtime
 
-# System deps: only what headless Chromium itself needs to run, plus
-# libzbar0 for QR detection (pyzbar). No Xvfb, no x11vnc, no supervisor
-# — there's no display to render to and nothing to supervise; this
-# container runs one process (the CLI script) and exits.
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-    libzbar0 \
-    ca-certificates \
-    fonts-liberation libnss3 libatk-bridge2.0-0 libgtk-3-0 libgbm1 \
-    libasound2 libxss1 libxshmfence1 libx11-xcb1 \
+# The existing screenshot contract uses this exact color emoji font.
+# Copy only the font and its license from the build stage.
+FROM python-runtime AS reference-font
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-color-emoji=2.051-0+deb13u1 \
+    && echo "dac5c27651082d6c53dab5081f50d2022ddf6877d730fa919cf6a4fc2af22de0  /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf" | sha256sum -c - \
     && rm -rf /var/lib/apt/lists/*
+
+FROM python-runtime AS builder
 
 WORKDIR /app
 
 COPY sandbox/docker/requirements.txt .
-# NOTE: deliberately NOT running `playwright install-deps chromium`.
-# It resolves an OS package list by distro/codename detection and pulls
-# in ttf-ubuntu-font-family on a Debian "trixie"-based image, which
-# doesn't exist on Debian and fails the build. The apt-get list above
-# already covers what headless Chromium actually needs.
 RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 # Note: testing/ and batch evaluation harnesses are deliberately excluded
 # from this image so only the single-scan production engine is shipped.
@@ -55,13 +48,28 @@ USER root
 RUN python -m pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==84.0.0 wheel==0.48.0 \
     && python -m pip uninstall -y pip
 
-# Preserve multilingual page content in model screenshots. Liberation alone
-# lacks Asian and other scripts and renders pages as missing-glyph boxes.
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
+WORKDIR /app
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-    fontconfig fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
+    ca-certificates libexpat1 libbz2-1.0 liblzma5 libffi8 libsqlite3-0 libssl3t64 libreadline8t64 libgomp1 libzbar0 \
+    fonts-liberation libnss3 libatk-bridge2.0-0t64 libgtk-3-0t64 libgbm1 libasound2t64 libxss1 libxshmfence1 libx11-xcb1 \
+    fontconfig fonts-noto-core fonts-noto-cjk \
+    && rm -f /usr/bin/pebble \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 sandbox \
+    && useradd --uid 10001 --gid sandbox --create-home --shell /bin/bash sandbox \
+    && install -d -o sandbox -g sandbox /app/output
+
+COPY --from=builder /usr/local /usr/local
+COPY --from=builder --chown=sandbox:sandbox /home/sandbox/.cache/ms-playwright /home/sandbox/.cache/ms-playwright
+COPY --from=reference-font /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf
+COPY --from=reference-font /usr/share/doc/fonts-noto-color-emoji/copyright /usr/share/doc/scythe-reference-font/copyright
+
+# Preserve grayscale font antialiasing and multilingual glyph coverage.
+RUN rm -f /etc/fonts/conf.d/10-sub-pixel-rgb.conf \
+    && ln -sf /usr/share/fontconfig/conf.avail/10-sub-pixel-none.conf /etc/fonts/conf.d/10-sub-pixel-none.conf \
     && fc-cache -f \
-    && python -c "import subprocess; family=subprocess.check_output(['fc-match','-f','%{family}',':lang=zh-cn'],text=True); assert 'Noto Sans CJK' in family, family" \
-    && rm -rf /var/lib/apt/lists/*
+    && python -c "import subprocess; family=subprocess.check_output(['fc-match','-f','%{family}',':lang=zh-cn'],text=True); assert 'Noto Sans CJK' in family, family"
 ENV XDG_CACHE_HOME=/tmp/.cache \
     PLAYWRIGHT_BROWSERS_PATH=/home/sandbox/.cache/ms-playwright
 USER sandbox

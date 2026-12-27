@@ -551,7 +551,7 @@ def verify_release(directory, trust_anchor):
             or evaluation.get("passed") is not True or evaluation.get("blockers")
             or policy.get("status") != "approved"
             or type(contract.get("positive_label")) is not int or contract.get("positive_label") != 1
-            or contract.get("scoring_backend") != "lightgbm_native_booster"
+            or contract.get("scoring_backend") not in {"lightgbm_native_booster", "lightgbm_numeric_json_v1"}
             or contract.get("version") != release["feature_contract_version"]):
         raise ReleaseUnavailable("release_not_validated")
     if schema_version == 1:
@@ -821,15 +821,30 @@ def build_vector(evidence, contract, path=None):
 @lru_cache(maxsize=4)
 def _load_native(directory, trust_anchor, path="quick_url"):
     root, release, contract, _, _ = verify_release(directory, trust_anchor)
-    import lightgbm
     if release.get("schema_version") == 2:
         model_name = contract.get("fusion_by_path", {}).get(path, {}).get("artifact_file")
         if not model_name:
             raise ReleaseUnavailable("unsupported_input_path")
     else:
         model_name = "classifier.txt"
-    model = lightgbm.Booster(model_file=str(root / model_name))
-    if model.feature_name() != [f["name"] for f in contract["features"]]:
+    return load_fusion_booster(root / model_name, contract)
+
+
+def load_fusion_booster(model_path, contract):
+    from services.numeric_booster import BACKEND, load_numeric_booster
+
+    names = [feature["name"] for feature in contract["features"]]
+    if contract["scoring_backend"] == BACKEND:
+        try:
+            return load_numeric_booster(model_path, names)
+        except (OSError, ValueError) as exc:
+            raise ReleaseUnavailable("invalid_contract") from exc
+    if contract["scoring_backend"] != "lightgbm_native_booster":
+        raise ReleaseUnavailable("invalid_contract")
+    import lightgbm
+
+    model = lightgbm.Booster(model_file=str(model_path))
+    if model.feature_name() != names:
         raise ReleaseUnavailable("invalid_contract")
     if model.num_model_per_iteration() != 1 or model.dump_model().get("objective", "").split()[0] != "binary":
         raise ReleaseUnavailable("invalid_contract")

@@ -108,6 +108,28 @@ Fresh registration preflight now checks the contents of primary and independent 
 
 The historical v33 trainer builds URL and visual out-of-fold predictions before independently splitting the fusion matrix. A component model that produced a fusion-training row can therefore have seen a fusion-validation group. Matching random seeds across the three split calls would still leave this dependence. The historical URL corpus also mixes generated paths with collected records before evaluation, and the paired loader does not retain campaign and near-duplicate group identifiers. Keep the historical metrics as diagnostics. For the next trainer, construct connected groups and freeze the outer partition before any component fit, calibration, or class weighting. Drop every outer-validation group from historical component training, generate the fusion-training inputs with inner grouped folds, then produce validation inputs with training-fitted components. Use outer validation only to select the model and thresholds. Preserve source and supervision metadata so generated paths stay out of production model development and evaluation.
 
+Before freezing a LightGBM candidate, export a separate numeric runtime bundle
+with `python scripts/export_numeric_candidate.py <trusted-native-directory> <new-directory>`.
+Run the converter in the trusted training environment. It supports bounded binary
+boosters with constant leaves and numeric splits. It preserves the v10 feature order,
+missing-value routing, and thresholds, then rebinds the exported model files by
+checksum. Verify prediction and decision parity on development data before freezing.
+Use the numeric paths and hashes in the fresh registration and pin
+`services/numeric_booster.py` along with the shared scoring sources. Archived
+native evaluation hashes do not transfer to the converted bundle. The same command
+with `--shadow` converts a verified experimental URL bundle. Configure its new
+directory and checksum anchor before using it in the runtime image.
+
+The v34 corrected development run used 3,042 paired records (621 phishing and
+2,421 benign) and quarantined 137 conflicting URLs. The shared outer validation
+partition contained 124 phishing and 484 benign records. Quick detected 75
+phishing and flagged four benign, for a 51.69% recall lower bound and 2.11% FPR
+upper bound. Deep detected 65 phishing and flagged three benign, for a 43.69%
+recall lower bound and 1.81% FPR upper bound. Both paths failed the v10 bounds.
+The partitions differ from v33, so these estimates do not measure a version-to-version
+lift. Keep v34 as development evidence. Its artifacts and source inventories are
+under `../training_v33/candidate_v34_grouped_20261227T144129/`.
+
 ## 6. Deployment and verification runbook
 
 1. **Vercel first.** The dashboard is already accessible. Keep its design and routes. The default deployment publishes only UI assets. Configure Git integration with `dashboard` as the root when the team is ready. Keep OAuth secrets, models, research data, and private evidence off Vercel. [Dashboard deployment guide](VERCEL_DASHBOARD.md)

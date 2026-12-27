@@ -36,11 +36,13 @@ SHARED_SOURCES = ("services/model_release.py", "services/release_components.py",
                   "services/model_features/scythe_observations.py")
 
 
-def verify_runtime_pins(registration):
+def verify_runtime_pins(registration, *, numeric=False):
     expected = registration.get("runtime_source_sha256", {})
     paths = SHARED_SOURCES
     if registration.get("schema_version") == "scythe_release_registration_v3":
         paths += ("services/retired_release_domains.sha256",)
+    if numeric:
+        paths += ("services/numeric_booster.py",)
     if set(expected) != set(paths):
         raise ValueError("registration must pin every shared runtime source")
     for name in paths:
@@ -74,8 +76,9 @@ def candidate_preflight(registration_path, candidate_dir, candidate_anchor):
         raise ValueError("candidate differs from registered feature_contract")
     if evaluation.sha256(__file__) != checked["registration"]["bindings"]["source_code"]["sha256"]:
         raise ValueError("registration must freeze this scorer implementation")
-    verify_runtime_pins(checked["registration"])
-    if (contract.get("positive_label") != 1 or contract.get("scoring_backend") != "lightgbm_native_booster"
+    verify_runtime_pins(checked["registration"], numeric=contract.get("scoring_backend") == "lightgbm_numeric_json_v1")
+    if (contract.get("positive_label") != 1
+            or contract.get("scoring_backend") not in {"lightgbm_native_booster", "lightgbm_numeric_json_v1"}
             or contract.get("version") != checked["registration"]["feature_contract_version"]):
         raise ValueError("unsupported native candidate contract")
     requirements = contract.get("components_by_path", {})
@@ -120,25 +123,15 @@ def _prepare(config):
     release = importlib.import_module("services.model_release")
     signals = importlib.import_module("services.model_features.fusion_signals")
     observations = importlib.import_module("services.model_features.scythe_observations")
-    import lightgbm
     if contract.get("version") == "scythe_fusion_v2":
         models = {}
         for path in checked["registration"]["supported_paths"]:
             descriptor = contract["fusion_by_path"][path]
-            model = lightgbm.Booster(model_file=str(files[descriptor["artifact_file"]][0]))
-            if (model.feature_name() != [field["name"] for field in contract["features"]]
-                    or model.num_model_per_iteration() != 1
-                    or model.dump_model().get("objective", "").split()[0] != "binary"):
-                raise ValueError("candidate feature order or positive-class orientation mismatch")
-            models[path] = model
+            models[path] = release.load_fusion_booster(files[descriptor["artifact_file"]][0], contract)
         model = None
     else:
-        model = lightgbm.Booster(model_file=str(files["classifier.txt"][0]))
+        model = release.load_fusion_booster(files["classifier.txt"][0], contract)
         models = {}
-        if (model.feature_name() != [field["name"] for field in contract["features"]]
-                or model.num_model_per_iteration() != 1
-                or model.dump_model().get("objective", "").split()[0] != "binary"):
-            raise ValueError("candidate feature order or positive-class orientation mismatch")
     root = Path(config["candidate_dir"]).resolve()
     hashes = {name: digest for name, (_, digest) in files.items()}
     for path in checked["registration"]["supported_paths"]:
