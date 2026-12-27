@@ -20,6 +20,8 @@ On the grouped v34 experiment with 124 phishing and 485 benign records, deep fus
 
 A separate matched development run used the same 663 records for URL, quick and deep scoring. At the allowed false-positive bound, URL alone caught 60 of 178 phishing records (33.7%), quick fusion caught zero, and deep fusion caught 51 (28.7%). Among the 655 records with visual scores, the visual component caught 8 of 171 phishing records. Deep fusion had the highest ranking score on all 663 records (ROC-AUC 0.971), while URL alone caught more phishing at the accepted false-positive bound. These are experimental results. The different split prevents interpreting the two v34 runs as a direct regression.
 
+The follow-up false-positive constrained comparison used the same paired assignments and URL training inventory as the 609-record grouped experiment. At the approved bound, the deep interaction model caught 59 of 124 phishing records, the regularized model caught 49, and the shallow model caught 37. Both quick models caught 48. Selecting by recall at the approved bound kept the existing winning model on this split. Neither path qualified, and this experiment supplies no new holdout evidence.
+
 The next eligible candidate must clear development gates and freeze before collecting the independently reviewed holdout. The last preflight found an unsupported registration format and was missing four bindings. Use the [fresh registration instructions](model_release_templates/README.md) to supply the review decisions, quarantine records, reviewer attestation and candidate freeze.
 
 ## Deployment gates

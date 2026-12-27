@@ -285,6 +285,17 @@ def operating_point_at_fpr_limit(labels, scores):
             "fpr_wilson_upper": legacy.wilson_interval(fp, len(benign))[1]}
 
 
+def fusion_selection_key(metrics):
+    """Favor recall at the approved false-positive limit over overall ranking."""
+    operating_point = metrics["operating_point_at_fpr_limit"]
+    return (
+        metrics["deployment_threshold"],
+        operating_point["feasible"],
+        operating_point.get("recall", 0.0),
+        metrics["validation_pr_auc"],
+    )
+
+
 def fit_fusion(paired, training_matrix, validation, seed):
     deep, deep_y, _, deep_w, quick, quick_y, _, names = training_matrix
     val_deep, _, _, _, val_quick, val_labels, _, _ = validation
@@ -308,21 +319,30 @@ def fit_fusion(paired, training_matrix, validation, seed):
         metrics["validation_roc_auc"] = float(roc_auc_score(val_labels, scores))
         return model.booster_, metrics
 
-    quick_result = fit(quick, quick_y, legacy.compute_balanced_class_weights(quick_y), val_quick,
-                       dict(num_leaves=7, min_child_samples=30, reg_lambda=4,
-                            monotone_constraints=[1] + [0] * (len(names) - 1)))
+    quick_weights = legacy.compute_balanced_class_weights(quick_y)
+    quick_variants = {
+        name: fit(quick, quick_y, quick_weights, val_quick,
+                  dict(num_leaves=leaves, min_child_samples=minimum, reg_lambda=penalty,
+                       monotone_constraints=[1] + [0] * (len(names) - 1)))
+        for name, leaves, minimum, penalty in (("regularized", 7, 30, 4), ("shallow", 3, 60, 8))
+    }
     monotone = [1, 1] + [0] * (len(names) - 2)
     variants = {
         name: fit(deep, deep_y, deep_w, val_deep,
                   dict(num_leaves=leaves, min_child_samples=minimum, reg_lambda=penalty,
                        monotone_constraints=monotone))
-        for name, leaves, minimum, penalty in (("regularized", 7, 45, 4), ("interaction", 15, 15, 1))
+        for name, leaves, minimum, penalty in (
+            ("regularized", 7, 45, 4), ("interaction", 15, 15, 1), ("shallow", 3, 60, 8)
+        )
     }
-    selected = max(variants, key=lambda key: (variants[key][1]["deployment_threshold"],
-                                             variants[key][1]["validation_pr_auc"]))
-    booster, metrics = variants[selected]
-    return quick_result, (booster, {**metrics, "selected_variant": selected,
-                                    "comparison": {name: result[1] for name, result in variants.items()}})
+
+    def choose(candidates):
+        selected = max(candidates, key=lambda key: fusion_selection_key(candidates[key][1]))
+        booster, metrics = candidates[selected]
+        return booster, {**metrics, "selected_variant": selected,
+                         "comparison": {name: result[1] for name, result in candidates.items()}}
+
+    return choose(quick_variants), choose(variants)
 
 
 def compare_validation_scores(validation, url_scores, visual_scores, quick_scores, deep_scores):

@@ -123,6 +123,20 @@ def test_fpr_bound_diagnostic_reports_when_even_zero_false_positives_fail():
     assert result["zero_false_positive_wilson_upper"] > .01
 
 
+def test_fusion_selection_prefers_recall_at_the_allowed_false_positive_bound():
+    def metrics(recall, pr_auc, deployable=False, feasible=True):
+        return {
+            "deployment_threshold": deployable,
+            "validation_pr_auc": pr_auc,
+            "operating_point_at_fpr_limit": {"feasible": feasible, "recall": recall},
+        }
+
+    key = trainer.fusion_selection_key
+    assert key(metrics(.60, .88)) > key(metrics(.30, .96))
+    assert key(metrics(.30, .88)) > key(metrics(.95, .99, feasible=False))
+    assert key(metrics(.85, .88, deployable=True)) > key(metrics(.90, .96))
+
+
 def test_near_duplicate_groups_connect_distinct_domains_before_split(tmp_path, monkeypatch):
     paired = list(records())
     base = (1 << 255) | (1 << 140)
