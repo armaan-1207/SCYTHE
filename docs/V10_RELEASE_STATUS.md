@@ -24,6 +24,10 @@ The follow-up false-positive constrained comparison used the same paired assignm
 
 The character TF-IDF challenger used the same 26,366 URL training records and 609 grouped validation records. The vocabulary and IDF were fitted on training URLs. Balanced logistic regression with C of 0.1, 1 and 10 caught 0, 1 and 4 of 124 phishing records at the approved bound. The existing lexical LightGBM caught 48 with the same 485 benign records and zero observed false positives. Keep LightGBM as the URL baseline. The reproducible diagnostic and metrics are in the workspace under `audit-output/v10-url-tfidf-comparison`.
 
+The visual head comparison used cached 512-dimensional embeddings from the same grouped split. Of 609 validation records, 591 had usable embeddings, including 117 phishing and 474 benign. Across C values 0.01, 0.1, 1 and 10, the head caught at most one phishing record at the approved false-positive bound. The visual-only comparison is conditional on embedding availability. Results are under `audit-output/v10-visual-head-comparison`.
+
+The four archived pilot journals contain three pending captures, all benign. The 55 failed phishing attempts include 36 that resolved to a non-public address, 11 other unsafe URL failures and eight capture service failures. The isolation checks must remain in place. These journals do not contain a backlog of accepted phishing captures. The current 3,042 paired records include 621 phishing and 2,421 benign, leaving a shortfall of at least 3,379 phishing and 1,579 benign records against the per-class minimum, plus 2,000 records of either class to reach 10,000.
+
 The next eligible candidate must clear development gates and freeze before collecting the independently reviewed holdout. The last preflight found an unsupported registration format and was missing four bindings. Use the [fresh registration instructions](model_release_templates/README.md) to supply the review decisions, quarantine records, reviewer attestation and candidate freeze.
 
 ## Deployment gates
