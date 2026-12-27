@@ -143,7 +143,14 @@ async def run(origin: str, target: str, output: str | None) -> dict:
         await context.request.post(origin + "/api/auth/logout", headers={"Authorization": f"Bearer {other}"})
         checkpoint("logout_revocation")
         await page.goto(base + "settings.html")
-        await page.get_by_role("button", name="Sign out and revoke token").click()
+        async with page.expect_response(
+            lambda response: response.url == origin + "/api/auth/logout" and response.request.method == "POST"
+        ) as logout:
+            await page.get_by_role("button", name="Sign out and revoke token").click()
+        logout_status = (await logout.value).status
+        results["logout_http_status"] = logout_status
+        checkpoint("logout_revocation")
+        assert logout_status == 204, f"Dashboard logout returned HTTP {logout_status}"
         await page.get_by_text("Signed out; the server token was revoked.").wait_for()
         await page.go_back(wait_until="domcontentloaded")
         await page.get_by_role("heading", name="Sign in required").wait_for()
