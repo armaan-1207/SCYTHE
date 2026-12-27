@@ -1,0 +1,349 @@
+"""Build a v10 development candidate with an isolated outer validation partition."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from hashlib import sha256
+import json
+from pathlib import Path
+import tempfile
+
+import lightgbm as lgb
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
+from sklearn.model_selection import StratifiedGroupKFold
+
+try:
+    from . import train_fusion_v33 as legacy
+except ImportError:
+    import train_fusion_v33 as legacy
+
+
+def inventory(paired, supplements, guard):
+    """Preserve connections before deduplicating repeated URLs or exact images."""
+    parent = {}
+    domain_keys = set()
+
+    def find(key):
+        parent.setdefault(key, key)
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    def connect(left, right):
+        left, right = sorted((find(left), find(right)))
+        parent[right] = left
+
+    accepted = []
+    for row in paired:
+        domain = row["registrable_domain"]
+        seed_url = row.get("seed_url")
+        linked_urls = [url for url in [seed_url, *row.get("redirect_urls", ())] if url]
+        image = row.get("image_sha256")
+        if (guard.is_url_blocked(row["canonical_url"]) or any(guard.is_url_blocked(url) for url in linked_urls)
+                or guard.is_image_blocked(image)):
+            continue
+        domain_key = ("domain", domain)
+        domain_keys.add(domain_key)
+        find(domain_key)
+        for url in linked_urls:
+            if (linked_domain := legacy.registrable_domain(url)):
+                linked_key = ("domain", linked_domain)
+                domain_keys.add(linked_key)
+                connect(domain_key, linked_key)
+        for kind, key in (("campaign", row.get("campaign_group")), ("image", image),
+                          ("visual", row.get("visual_group"))):
+            if key:
+                connect(domain_key, (kind, key))
+        accepted.append(row)
+
+    domain_groups = {key[1]: find(key) for key in domain_keys}
+    group_names = {}
+    for domain, root in sorted(domain_groups.items()):
+        group_names.setdefault(root, domain)
+    labels_by_url = {}
+    labels_by_image = {}
+    url_rows = []
+    for row in [*accepted, *supplements]:
+        url = legacy.normalize_url(str(row.get("canonical_url") or row.get("url") or ""))
+        label = row.get("label")
+        if label not in (0, 1) or isinstance(label, bool) or not url or guard.is_url_blocked(url):
+            continue
+        domain = legacy.registrable_domain(url)
+        if not domain:
+            continue
+        labels_by_url.setdefault(url, set()).add(label)
+        image = row.get("image_sha256")
+        if image:
+            labels_by_image.setdefault(image, set()).add(label)
+        url_rows.append({
+            "url": url, "label": label, "domain": domain, "image_sha256": image,
+            "group": group_names.get(domain_groups.get(domain), domain),
+            "source": row["source"], "supervision": row["supervision"],
+            "observed_at": row.get("captured_at_utc") or row.get("observed_at"),
+        })
+    conflicts = {url for url, labels in labels_by_url.items() if len(labels) > 1}
+    image_conflicts = {image for image, labels in labels_by_image.items() if len(labels) > 1}
+    conflicts.update(row["url"] for row in url_rows if row["image_sha256"] in image_conflicts)
+    unique_urls = {}
+    for row in url_rows:
+        if row["url"] not in conflicts:
+            unique_urls.setdefault(row["url"], row)
+    seen_images = set()
+    unique_paired = {}
+    for row in accepted:
+        url = row["canonical_url"]
+        image = row.get("image_sha256")
+        if url not in unique_urls or url in unique_paired or image in seen_images:
+            continue
+        unique_paired[url] = {**row, "group": unique_urls[url]["group"]}
+        if image:
+            seen_images.add(image)
+    return list(unique_paired.values()), list(unique_urls.values()), sorted(conflicts), domain_groups
+
+
+def supplement_rows(paths):
+    """Accept observed, source-attributed URL evidence, including declared development proxies."""
+    for path in paths:
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if (row.get("observed_url") is not True or row.get("synthetic") is not False
+                        or not row.get("source") or not row.get("supervision")
+                        or not row.get("observed_at")):
+                    raise ValueError(f"Supplement lacks declared non-synthetic URL provenance: {path.name}")
+                yield row
+
+
+def grouped_folds(rows, seed):
+    y = np.asarray([row["label"] for row in rows])
+    groups = np.asarray([row["group"] for row in rows])
+    if min(len(set(groups[y == label])) for label in (0, 1)) < 5:
+        raise ValueError("Each class requires at least five connected groups")
+    folds = list(StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=seed).split(y, y, groups))
+    if any(set(y[train]) != {0, 1} or set(y[validation]) != {0, 1} for train, validation in folds):
+        raise ValueError("Every grouped partition must contain both classes")
+    return folds
+
+
+def split_development(paired, urls, seed):
+    train_idx, validation_idx = grouped_folds(paired, seed)[0]
+    training = [paired[i] for i in train_idx]
+    validation = [paired[i] for i in validation_idx]
+    validation_groups = {row["group"] for row in validation}
+    url_training = [row for row in urls if row["group"] not in validation_groups]
+    return training, validation, url_training
+
+
+def fold_local_components(paired, urls, validation, seed):
+    """Fit URL and visual components without any outer-validation data or inner held groups."""
+    url_matrix = legacy.extract_url_matrix([row["url"] for row in urls])
+    url_labels = np.asarray([row["label"] for row in urls])
+    positions = {row["url"]: pos for pos, row in enumerate(urls)}
+    url_groups = np.asarray([row["group"] for row in urls])
+    url_scores, visual_scores = {}, {}
+    params = dict(n_estimators=300, num_leaves=31, min_child_samples=20, learning_rate=.03,
+                  reg_lambda=2, random_state=seed, n_jobs=2, verbosity=-1)
+    c_value = 1.0
+
+    def fit(training, url_selected):
+        labels = url_labels[url_selected]
+        if set(labels) != {0, 1}:
+            raise ValueError("URL training fold lacks one class")
+        url_model = lgb.LGBMClassifier(**params)
+        url_model.fit(url_matrix[url_selected], labels,
+                      sample_weight=legacy.compute_balanced_class_weights(labels),
+                      feature_name=list(legacy.FEATURE_NAMES_V4))
+        visible = [row for row in training if row["visual_available"]]
+        if {row["label"] for row in visible} != {0, 1}:
+            raise ValueError("Visual training fold lacks one class")
+        visual_model = LogisticRegression(C=c_value, class_weight="balanced", max_iter=2000, random_state=seed)
+        visual_model.fit(np.vstack([row["embedding"] for row in visible]), [row["label"] for row in visible])
+        return url_model.booster_, visual_model
+
+    def score_visual(model, rows):
+        visible = [row for row in rows if row["visual_available"]]
+        if not visible:
+            return {}
+        probs = model.predict_proba(np.vstack([row["embedding"] for row in visible]))[:, 1]
+        return {row["canonical_url"]: float(p) for row, p in zip(visible, probs)}
+
+    # Every training URL is scored out-of-fold. URL-only connected groups are
+    # deterministically assigned to inner folds without consulting their labels.
+    paired_folds = grouped_folds(paired, seed)
+    fold_by_group = {paired[i]["group"]: fold
+                     for fold, (_train, hold) in enumerate(paired_folds) for i in hold}
+    url_fold = np.asarray([fold_by_group.get(group, int.from_bytes(sha256(group.encode()).digest()[:8], "big") % 5)
+                           for group in url_groups])
+    for fold, (train, hold) in enumerate(paired_folds):
+        train_rows, hold_rows = [paired[i] for i in train], [paired[i] for i in hold]
+        url_model, visual_model = fit(train_rows, url_fold != fold)
+        held_url_indices = np.flatnonzero(url_fold == fold)
+        url_prob = url_model.predict(url_matrix[held_url_indices])
+        url_scores.update({urls[i]["url"]: float(p) for i, p in zip(held_url_indices, url_prob)})
+        visual_scores.update(score_visual(visual_model, hold_rows))
+        if any(urls[positions[row["canonical_url"]]]["group"] != row["group"] for row in hold_rows):
+            raise ValueError("Paired and URL component group assignments diverged")
+
+    url_model, visual_model = fit(paired, np.ones(len(urls), dtype=bool))
+    outer_urls = [row["canonical_url"] for row in validation]
+    if any(url in positions for url in outer_urls):
+        raise ValueError("Outer validation URL present in component training")
+    outer_scores = dict(zip(outer_urls, url_model.predict(legacy.extract_url_matrix(outer_urls))))
+    outer_visual = score_visual(visual_model, validation)
+    return (url_model, visual_model, url_scores, visual_scores, outer_scores, outer_visual, c_value,
+            params, url_labels)
+
+
+def matrices(paired, url_rows, url_scores, visual_scores, contract):
+    return legacy._build_fusion_matrix_and_labels(paired, url_rows, url_scores, visual_scores, contract)
+
+
+def fit_fusion(paired, training_matrix, validation, seed):
+    deep, deep_y, _, deep_w, quick, quick_y, _, names = training_matrix
+    val_deep, _, _, _, val_quick, val_labels, _, _ = validation
+    params = dict(n_estimators=200, learning_rate=.03, random_state=seed, n_jobs=2, verbosity=-1)
+    # Full and degraded deep views receive combined weight one per paired record.
+    cursor = 0
+    for row in paired:
+        width = 3 if row["visual_available"] else 2
+        deep_w[cursor:cursor + width] /= deep_w[cursor:cursor + width].sum()
+        cursor += width
+    if cursor != len(deep_y):
+        raise ValueError("Deep view weights are misaligned")
+
+    def fit(x, y, weights, eval_x, extra):
+        model = lgb.LGBMClassifier(**params, **extra)
+        model.fit(x, y, sample_weight=weights, feature_name=names)
+        scores = model.booster_.predict(eval_x)
+        metrics = legacy._select_oof_threshold(val_labels, scores)
+        metrics["validation_pr_auc"] = float(average_precision_score(val_labels, scores))
+        metrics["validation_roc_auc"] = float(roc_auc_score(val_labels, scores))
+        return model.booster_, metrics
+
+    quick_result = fit(quick, quick_y, legacy.compute_balanced_class_weights(quick_y), val_quick,
+                       dict(num_leaves=7, min_child_samples=30, reg_lambda=4,
+                            monotone_constraints=[1] + [0] * (len(names) - 1)))
+    monotone = [1, 1] + [0] * (len(names) - 2)
+    variants = {
+        name: fit(deep, deep_y, deep_w, val_deep,
+                  dict(num_leaves=leaves, min_child_samples=minimum, reg_lambda=penalty,
+                       monotone_constraints=monotone))
+        for name, leaves, minimum, penalty in (("regularized", 7, 45, 4), ("interaction", 15, 15, 1))
+    }
+    selected = max(variants, key=lambda key: (variants[key][1]["deployment_threshold"],
+                                             variants[key][1]["validation_pr_auc"]))
+    booster, metrics = variants[selected]
+    return quick_result, (booster, {**metrics, "selected_variant": selected,
+                                    "comparison": {name: result[1] for name, result in variants.items()}})
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--training-dir", type=Path, default=legacy.DEFAULT_TRAINING_DIR)
+    parser.add_argument("--secondary-dir", type=Path, default=legacy.DEFAULT_V32_DIR)
+    parser.add_argument("--base-release", type=Path, default=legacy.DEFAULT_BASE_RELEASE)
+    parser.add_argument("--protected-holdout", type=Path, action="append", required=True,
+                        help="Repeat for all protected evaluation JSONL manifests")
+    parser.add_argument("--protected-inventory", type=Path, action="append", default=[],
+                        help="Repeat for protected JSON URL, registrable-domain and image SHA-256 inventories")
+    parser.add_argument("--observed-url-corpus", type=Path, action="append", default=[])
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--experimental-small-cohort", action="store_true")
+    args = parser.parse_args(argv)
+    if args.output.exists():
+        parser.error("output must be a new candidate directory")
+    if not args.protected_inventory and not args.experimental_small_cohort:
+        parser.error("provide the protected-domain and Phish360 URL-training exclusion inventories")
+    guard = legacy.HoldoutGuard(args.protected_holdout[0])
+    for path in args.protected_holdout[1:]:
+        exclusion = legacy.HoldoutGuard(path)
+        for key in ("urls", "www_stripped_urls", "domains", "image_shas"):
+            getattr(guard, key).update(getattr(exclusion, key))
+    for path in args.protected_inventory:
+        protected = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(protected, dict)
+                or not any(protected.get(key) for key in ("urls", "registrable_domains", "image_sha256"))):
+            parser.error(f"empty or invalid exclusion inventory: {path.name}")
+        for raw_url in protected.get("urls", []):
+            if not (url := legacy.normalize_url(raw_url)):
+                parser.error(f"invalid exclusion URL in {path.name}")
+            guard.urls.add(url)
+            guard.www_stripped_urls.add(legacy.strip_www_url(url))
+            guard.domains.add(legacy.registrable_domain(url))
+        for domain in protected.get("registrable_domains", []):
+            guard.domains.add(legacy.registrable_domain(domain))
+        guard.image_shas.update(protected.get("image_sha256", []))
+    paired = legacy.load_multimodal_records(args.training_dir, guard, args.secondary_dir, preserve_groups=True)
+    paired, urls, conflicts, sorted_groups = inventory(paired, list(supplement_rows(args.observed_url_corpus)), guard)
+    counts = Counter(row["label"] for row in paired)
+    cohort_ready = len(paired) >= 10_000 and min(counts[0], counts[1]) >= 4_000
+    print(json.dumps({"paired_counts": counts, "url_rows": len(urls), "groups": len(set(sorted_groups.values())),
+                      "cohort_ready": cohort_ready, "label_conflicts": len(conflicts)}), flush=True)
+    if not cohort_ready and not args.experimental_small_cohort:
+        return 2
+    train, validation, url_train = split_development(paired, urls, args.seed)
+    (url_model, visual_model, train_u, train_v, val_u, val_v, c_value,
+     url_params, url_labels) = fold_local_components(train, url_train, validation, args.seed)
+    contract = json.loads((args.base_release / "feature_contract.json").read_text(encoding="utf-8"))
+    train_matrix = matrices(train, url_train, train_u, train_v, contract)
+    val_url_rows = [{"url": row["canonical_url"], "label": row["label"], "domain": row["registrable_domain"]}
+                    for row in validation]
+    val_matrix = matrices(validation, val_url_rows, val_u, val_v, contract)
+    # Pick the full view before any optional degraded variants.
+    indices = np.cumsum([0, *[3 if row["canonical_url"] in val_v else 2 for row in validation[:-1]]])
+    val_matrix = (val_matrix[0][indices], *val_matrix[1:])
+    (quick, quick_meta), (deep, deep_meta) = fit_fusion(train, train_matrix, val_matrix, args.seed)
+    for metrics in (quick_meta, deep_meta):
+        metrics["development_operating_point"] = metrics["deployment_threshold"]
+        metrics["deployment_threshold"] = (
+            metrics["deployment_threshold"] and cohort_ready and not args.experimental_small_cohort
+        )
+        metrics["development_cohort_ready"] = cohort_ready
+    url_oof = [train_u[row["url"]] for row in url_train]
+    url_metrics = {
+        "total_urls": len(url_train), "n_trees": url_params["n_estimators"], "num_leaves": url_params["num_leaves"],
+        "selected_candidate": "url_lgbm_grouped_v34",
+        "oof_roc_auc": float(roc_auc_score(url_labels, url_oof)),
+        "oof_pr_auc": float(average_precision_score(url_labels, url_oof)),
+        "oof_brier": float(brier_score_loss(url_labels, url_oof)),
+    }
+    visual_artifact = {"classes": [0, 1], "coef": visual_model.coef_[0].tolist(),
+                       "intercept": float(visual_model.intercept_[0])}
+    visual_metrics = {"selected_C": c_value, "selected_candidate": "paired_mobileclip_balanced_lr_v34"}
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as temp:
+        staged = Path(temp) / "candidate"
+        staged.mkdir()
+        exclusion_path = staged / "trained_exclusions.json"
+        legacy.export_trained_exclusions(exclusion_path, paired, urls)
+        exclusions = json.loads(exclusion_path.read_text(encoding="utf-8"))
+        exclusions["registrable_domains"] = sorted({*exclusions["registrable_domains"], *sorted_groups})
+        (staged / "trained_exclusions.json").write_text(
+            json.dumps(exclusions, indent=2) + "\n", encoding="utf-8",
+        )
+        provenance = {"seed": args.seed, "paired_counts": counts, "label_conflict_urls": conflicts,
+                      "protected_inventories": {str(p): legacy.sha256_file(p)
+                                                for p in [*args.protected_holdout, *args.protected_inventory]},
+                      "supplements": {str(p): legacy.sha256_file(p) for p in args.observed_url_corpus},
+                      "paired": [{key: row.get(key) for key in (
+                          "capture_id", "captured_at_utc", "canonical_url", "seed_url", "label", "source", "supervision",
+                          "group", "campaign_group", "visual_group", "image_sha256", "redirect_urls"
+                      )} | {"split": split}
+                                 for split, rows in (("training", train), ("validation", validation)) for row in rows],
+                      "url_component_training": url_train}
+        (staged / "development_provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+        report = legacy.write_candidate_bundle(staged, args.base_release, url_model, url_metrics, visual_artifact,
+                                               visual_metrics, deep, deep_meta, quick, quick_meta, candidate_version=34)
+        staged.rename(args.output)
+    print(json.dumps({**report, "candidate_dir": str(args.output)}, indent=2))
+    return 0 if quick_meta["deployment_threshold"] and deep_meta["deployment_threshold"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -724,6 +724,8 @@ def load_multimodal_records(
     guard: HoldoutGuard,
     v32_dir: Path | None = None,
     tranco_path: Path | None = DEFAULT_TRANCO_PATH,
+    *,
+    preserve_groups: bool = False,
 ) -> list[dict[str, Any]]:
     """Merge and deduplicate clean non-holdout paired multimodal records from v33 + v32 + salvaged_reextracted."""
     tranco_10k_domains: set[str] = set()
@@ -774,7 +776,8 @@ def load_multimodal_records(
             seed_url = str(rec.get("seed_url") or "").strip()
             raw_url = str(rec.get("canonical_url") or seed_url).strip()
             canon = normalize_url(raw_url)
-            if not canon or canon in seen_urls or guard.is_url_blocked(canon):
+            if (not canon or (canon in seen_urls and not preserve_groups) or guard.is_url_blocked(canon)
+                    or (preserve_groups and seed_url and guard.is_url_blocked(seed_url))):
                 continue
             if _is_cloaked_redirect_to_official(canon, seed_url, int(label)):
                 cloaked_filtered += 1
@@ -797,7 +800,7 @@ def load_multimodal_records(
 
             img_meta = rec.get("image") or {}
             img_sha = str(img_meta.get("sha256") or "").strip().lower()
-            if img_sha and (guard.is_image_blocked(img_sha) or img_sha in seen_shas):
+            if img_sha and (guard.is_image_blocked(img_sha) or (img_sha in seen_shas and not preserve_groups)):
                 continue
 
             emb_vec: np.ndarray | None = None
@@ -805,7 +808,11 @@ def load_multimodal_records(
             emb_meta = rec.get("embedding") or {}
             if vis_avail and emb_meta.get("path"):
                 npy_path = root_dir / str(emb_meta["path"])
-                if npy_path.is_file():
+                if npy_path.is_file() and (not preserve_groups or (
+                    npy_path.resolve().is_relative_to(root_dir.resolve())
+                    and (emb_meta.get("sha256") == sha256_file(npy_path)
+                         if emb_meta.get("sha256") else npy_path.stem == img_sha)
+                )):
                     vec = np.load(npy_path)
                     if (
                         vec.shape == (512,)
@@ -824,7 +831,7 @@ def load_multimodal_records(
             capture_id = str(rec.get("capture_id") or f"{tag}_{len(records)}")
             captured_at_utc = str(rec.get("captured_at_utc") or "")
             img_path = root_dir / str(img_meta.get("path") or "")
-            img_style = _inspect_image_style(img_path) if img_meta.get("path") else "unknown"
+            img_style = _inspect_image_style(img_path) if img_meta.get("path") and not preserve_groups else "unknown"
             seen_urls.add(canon)
             records.append(
                 {
@@ -852,6 +859,18 @@ def load_multimodal_records(
                     ) if captured_at_utc else {},
                 }
             )
+            if preserve_groups:
+                records[-1].update(
+                    source=str(rec.get("source") or tag),
+                    supervision=str(rec.get("label_confidence") or rec.get("cohort") or "historical_manifest"),
+                    seed_url=normalize_url(seed_url) or "",
+                    campaign_group=str(rec.get("campaign_group") or rec.get("campaign_id") or ""),
+                    visual_group=str(rec.get("visual_group") or rec.get("near_duplicate_group") or ""),
+                    redirect_urls=tuple(
+                        target for target in (rec.get("redirect_urls") or ())
+                        if isinstance(target, str)
+                    ),
+                )
 
     if cloaked_filtered:
         logger.info("Filtered %d cloaked-redirect label=1 multimodal records targeting official domains", cloaked_filtered)
@@ -1541,6 +1560,8 @@ def write_candidate_bundle(
     quick_booster: lgb.Booster,
     quick_meta: dict[str, Any],
     preflight_check: dict[str, Any] | None = None,
+    *,
+    candidate_version: int = 33,
 ) -> dict[str, Any]:
     candidate_out.mkdir(parents=True, exist_ok=True)
 
@@ -1549,22 +1570,25 @@ def write_candidate_bundle(
     write_lf_model(url_booster, url_model_path)
     url_model_sha = sha256_file(url_model_path)
 
+    url_version = f"url_classifier_v{candidate_version}"
+    visual_version = "paired_visual_head_v3" if candidate_version == 33 else f"paired_visual_head_v{candidate_version}"
+    candidate_name = f"candidate_fusion_v{candidate_version}"
     url_contract = {
         "features": list(FEATURE_NAMES_V4),
         "n_features": len(FEATURE_NAMES_V4),
         "parameters": {
             "learning_rate": 0.03,
             "n_estimators": url_metrics["n_trees"],
-            "name": "url_lgbm_leaves63_v33_30features",
-            "num_leaves": 63,
+            "name": url_metrics.get("selected_candidate", "url_lgbm_leaves63_v33_30features"),
+            "num_leaves": url_metrics.get("num_leaves", 63),
             "n_features": len(FEATURE_NAMES_V4),
         },
         "positive_label": 1,
         "scoring_backend": "lightgbm_native_booster",
         "selected_C": None,
-        "selected_candidate": "url_lgbm_leaves63_v33_30features",
-        "version": "url_classifier_v33",
-        "model_name": "url_classifier_v33",
+        "selected_candidate": url_metrics.get("selected_candidate", "url_lgbm_leaves63_v33_30features"),
+        "version": url_version,
+        "model_name": url_version,
         "model_sha256": url_model_sha,
         "training_rows": url_metrics["total_urls"],
         "oof_roc_auc": url_metrics["oof_roc_auc"],
@@ -1583,8 +1607,8 @@ def write_candidate_bundle(
     vis_contract = json.loads((base_release / "visual_feature_contract.json").read_text(encoding="utf-8"))
     vis_contract["selected_representation"] = "three_crop_mean"
     vis_contract["selected_C"] = visual_metrics["selected_C"]
-    vis_contract["selected_candidate"] = "paired_mobileclip_platt_lr_v3"
-    vis_contract["version"] = "paired_visual_head_v3"
+    vis_contract["selected_candidate"] = visual_metrics.get("selected_candidate", "paired_mobileclip_platt_lr_v3")
+    vis_contract["version"] = visual_version
     vis_contract_path = candidate_out / "visual_feature_contract.json"
     vis_contract_path.write_text(json.dumps(vis_contract, indent=2) + "\n", encoding="utf-8")
     vis_contract_sha = sha256_file(vis_contract_path)
@@ -1618,14 +1642,14 @@ def write_candidate_bundle(
     fc = json.loads((base_release / "feature_contract.json").read_text(encoding="utf-8"))
     fc["observation_specs"] = OBSERVATION_SPECS
     fc["version"] = "scythe_fusion_v2"
-    fc["model_version"] = "candidate_fusion_v33"
+    fc["model_version"] = candidate_name
     for path_key in ("deep_url", "quick_url"):
         fc["components_by_path"][path_key]["url"] = {
             "artifact_file": "url_classifier.txt",
             "artifact_sha256": url_model_sha,
             "contract_file": "url_feature_contract.json",
             "contract_sha256": url_contract_sha,
-            "model_version": "url_classifier_v33",
+            "model_version": url_version,
             "support_files": [],
         }
     fc["components_by_path"]["deep_url"]["visual"] = {
@@ -1633,7 +1657,7 @@ def write_candidate_bundle(
         "artifact_sha256": vis_model_sha,
         "contract_file": "visual_feature_contract.json",
         "contract_sha256": vis_contract_sha,
-        "model_version": "paired_visual_head_v3",
+        "model_version": visual_version,
     }
     fc["fusion_by_path"]["deep_url"]["artifact_file"] = "deep_classifier.txt"
     fc["fusion_by_path"]["deep_url"]["artifact_sha256"] = deep_sha
@@ -1647,12 +1671,12 @@ def write_candidate_bundle(
 
     # 5. Candidate report + checksums.sha256
     report = {
-        "candidate": "candidate_fusion_v33",
+        "candidate": candidate_name,
         "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "url_classifier": url_metrics,
         "visual_classifier": visual_metrics,
-        "deep_url_oof": deep_meta,
-        "quick_url_oof": quick_meta,
+        "deep_url_oof" if candidate_version == 33 else "deep_url_outer_validation": deep_meta,
+        "quick_url_oof" if candidate_version == 33 else "quick_url_outer_validation": quick_meta,
     }
     if preflight_check is not None:
         report["preflight_oof_check"] = preflight_check

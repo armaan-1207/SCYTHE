@@ -1,0 +1,97 @@
+import json
+
+import numpy as np
+import pytest
+
+from scripts import train_fusion_v34 as trainer
+
+
+def records(n=70):
+    generator = np.random.default_rng(42)
+    for i in range(n):
+        url = f"https://site{i}.example.com/" if i < 3 else f"https://domain{i}.com/"
+        domain = trainer.legacy.registrable_domain(url)
+        label = (i // 3 if i < 3 else i) % 2
+        vec = generator.normal(size=512)
+        vec /= np.linalg.norm(vec)
+        yield dict(canonical_url=url, registrable_domain=domain, label=label, source="fixture",
+                   supervision="fixture", capture_id=f"capture{i}", captured_at_utc="2026-01-01T00:00:00Z",
+                   visual_available=True, embedding=vec, image_sha256=f"{i:064x}", scan_signals={})
+
+
+def empty_guard(tmp_path):
+    protected = tmp_path / "protected.jsonl"
+    protected.write_text("", encoding="utf-8")
+    return trainer.legacy.HoldoutGuard(protected)
+
+
+def test_dependencies_are_connected_before_deduplication_and_conflicts_are_excluded(tmp_path):
+    paired = list(records())
+    paired[0]["campaign_group"] = paired[20]["campaign_group"] = "campaign"
+    paired[20]["image_sha256"] = paired[22]["image_sha256"]
+    paired[22]["visual_group"] = paired[24]["visual_group"] = "visual"
+    supplements = [{
+        "url": paired[24]["canonical_url"], "label": 1, "source": "other", "supervision": "other",
+    }]
+    retained, urls, conflicts, groups = trainer.inventory(paired, supplements, empty_guard(tmp_path))
+    assert len({groups[paired[i]["registrable_domain"]] for i in (0, 20, 22, 24)}) == 1
+    assert len(retained) == len(paired) - 2
+    assert conflicts == [paired[24]["canonical_url"]]
+    assert all(row["source"] == "fixture" for row in urls)
+
+
+def test_outer_partition_prevents_reusing_urls_on_held_domains(tmp_path):
+    paired = list(records())
+    supplements = [
+        {"url": row["canonical_url"] + "past", "label": row["label"], "source": "history", "supervision": "proxy"}
+        for row in paired
+    ]
+    retained, urls, _, _ = trainer.inventory(paired, supplements, empty_guard(tmp_path))
+    train, validation, url_train = trainer.split_development(retained, urls, 42)
+    assert not {row["group"] for row in validation} & {row["group"] for row in [*train, *url_train]}
+    assert {row["label"] for row in validation} == {0, 1}
+    assert len(train) + len(validation) == len(retained)
+
+
+def test_url_supplements_require_observed_nonsynthetic_provenance(tmp_path):
+    source = tmp_path / "urls.jsonl"
+    base = {"source": "sample", "observed_at": "2026-01-01T00:00:00Z", "supervision": "feed"}
+    source.write_text(json.dumps({**base, "observed_url": True, "synthetic": True}), encoding="utf-8")
+    with pytest.raises(ValueError, match="non-synthetic"):
+        list(trainer.supplement_rows([source]))
+    source.write_text(json.dumps({**base, "observed_url": True, "synthetic": False}), encoding="utf-8")
+    assert len(list(trainer.supplement_rows([source]))) == 1
+
+
+def test_fold_local_components_never_fit_held_group(monkeypatch, tmp_path):
+    paired = list(records())
+    retained, urls, _, _ = trainer.inventory(paired, [], empty_guard(tmp_path))
+    train, validation, url_train = trainer.split_development(retained, urls, 42)
+    indices = {row["canonical_url"]: i for i, row in enumerate(retained)}
+    outer = {indices[row["canonical_url"]] for row in validation}
+    group_by_index = {indices[row["canonical_url"]]: row["group"] for row in retained}
+    seen_predictions = set()
+
+    class Booster:
+        def __init__(self, **kwargs):
+            self.booster_ = self
+
+        def fit(self, feats, labels, **kwargs):
+            self.training = set(feats[:, 0])
+            assert not self.training & outer
+            assert set(labels) == {0, 1}
+
+        def predict(self, feats):
+            scored = set(feats[:, 0])
+            assert not {group_by_index[i] for i in scored} & {group_by_index[i] for i in self.training}
+            assert not seen_predictions & scored
+            seen_predictions.update(scored)
+            return np.full(len(feats), .5)
+
+    monkeypatch.setattr(trainer.lgb, "LGBMClassifier", Booster)
+    monkeypatch.setattr(trainer.legacy, "extract_url_matrix", lambda urls: np.array([[indices[url]] for url in urls]))
+    _, _, url_oof, visual_oof, val_url, val_visual, *_ = trainer.fold_local_components(
+        train, url_train, validation, 42,
+    )
+    assert set(url_oof) == set(visual_oof) == {row["canonical_url"] for row in train}
+    assert set(val_url) == set(val_visual) == {row["canonical_url"] for row in validation}
