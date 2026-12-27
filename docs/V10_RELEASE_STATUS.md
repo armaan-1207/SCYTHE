@@ -30,6 +30,8 @@ The four archived pilot journals contain three pending captures, all benign. The
 
 The next eligible candidate must clear development gates and freeze before collecting the independently reviewed holdout. The last preflight found an unsupported registration format and was missing four bindings. Use the [fresh registration instructions](model_release_templates/README.md) to supply the review decisions, quarantine records, reviewer attestation and candidate freeze.
 
+The grouped trainer now records the SHA-256 of each source manifest, the capture row number and the checksum of each embedding it uses. Both primary manifests must be present. The local inventory replay bound 3,487 rows before final grouping and deduplication, including 3,289 usable embeddings. The original Phish360 URL/domain exclusion inventory referenced by the handoff was absent from the workspace. Restore that inventory from the original archive or an authorized backup before release-mode training. The experimental runs do not substitute for that preflight.
+
 ## Deployment gates
 
 - The [earlier standard CI](https://github.com/armaan-1207/SCYTHE/actions/runs/52120295925) and [earlier image and browser run](https://github.com/armaan-1207/SCYTHE/actions/runs/52118296723) apply to their recorded revisions. Verify both suites for the release revision and record image IDs. The active local stack must be checked separately.

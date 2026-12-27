@@ -25,6 +25,33 @@ def empty_guard(tmp_path):
     return trainer.legacy.HoldoutGuard(protected)
 
 
+def test_grouped_loader_binds_capture_and_embedding_bytes(tmp_path):
+    image_hash = "a" * 64
+    embedding = tmp_path / f"{image_hash}.npy"
+    np.save(embedding, np.full(512, 1 / np.sqrt(512)))
+    embedding_hash = trainer.legacy.sha256_file(embedding)
+    row = {
+        "capture_id": "fixture",
+        "canonical_url": "https://example.com/",
+        "label": 0,
+        "image": {"sha256": image_hash},
+        "visual_available": True,
+        "embedding": {"path": embedding.name, "sha256": embedding_hash},
+    }
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text("\n" + json.dumps(row) + "\n", encoding="utf-8")
+    guard = empty_guard(tmp_path)
+    result = trainer.legacy.load_multimodal_records(tmp_path, guard, tranco_path=None, preserve_groups=True)
+    assert result[0]["capture_binding"] == {
+        "manifest": str(manifest),
+        "manifest_sha256": trainer.legacy.sha256_file(manifest),
+        "line": 2,
+        "embedding_sha256": embedding_hash,
+    }
+    embedding.write_bytes(embedding.read_bytes() + b"changed")
+    assert not trainer.legacy.load_multimodal_records(tmp_path, guard, tranco_path=None, preserve_groups=True)
+
+
 def test_dependencies_are_connected_before_deduplication_and_conflicts_are_excluded(tmp_path):
     paired = list(records())
     paired[0]["campaign_group"] = paired[20]["campaign_group"] = "campaign"

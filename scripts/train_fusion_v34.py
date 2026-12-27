@@ -417,6 +417,9 @@ def main(argv=None):
         for domain in protected.get("registrable_domains", []):
             guard.domains.add(legacy.registrable_domain(domain))
         guard.image_shas.update(protected.get("image_sha256", []))
+    for source in (args.training_dir, args.secondary_dir):
+        if not (source / "manifest.jsonl").is_file():
+            parser.error(f"required development manifest missing: {source / 'manifest.jsonl'}")
     paired = legacy.load_multimodal_records(args.training_dir, guard, args.secondary_dir, preserve_groups=True)
     paired, urls, conflicts, sorted_groups = inventory(
         paired, list(supplement_rows(args.observed_url_corpus)), guard, group_near_duplicates=True,
@@ -480,7 +483,8 @@ def main(argv=None):
                       "supplements": {str(p): legacy.sha256_file(p) for p in args.observed_url_corpus},
                       "paired": [{key: row.get(key) for key in (
                           "capture_id", "captured_at_utc", "canonical_url", "seed_url", "label", "source", "supervision",
-                          "group", "campaign_group", "visual_group", "visual_fingerprint", "image_sha256", "redirect_urls"
+                          "group", "campaign_group", "visual_group", "visual_fingerprint", "image_sha256",
+                          "redirect_urls", "capture_binding",
                       )} | {"split": split}
                                  for split, rows in (("training", train), ("validation", validation)) for row in rows],
                       "url_component_training": url_train, "paired_url_weight_share": args.paired_url_weight_share}

@@ -766,7 +766,9 @@ def load_multimodal_records(
         if not manifest_path.is_file():
             logger.info("Skipping absent manifest %s", manifest_path)
             continue
-        for line in manifest_path.read_text(encoding="utf-8").splitlines():
+        manifest_bytes = manifest_path.read_bytes()
+        manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+        for line_number, line in enumerate(manifest_bytes.decode("utf-8").splitlines(), start=1):
             if not line.strip():
                 continue
             rec = json.loads(line)
@@ -804,16 +806,23 @@ def load_multimodal_records(
                 continue
 
             emb_vec: np.ndarray | None = None
+            embedding_sha256 = None
             vis_avail = bool(rec.get("visual_available"))
             emb_meta = rec.get("embedding") or {}
             if vis_avail and emb_meta.get("path"):
                 npy_path = root_dir / str(emb_meta["path"])
                 if npy_path.is_file() and (not preserve_groups or (
                     npy_path.resolve().is_relative_to(root_dir.resolve())
-                    and (emb_meta.get("sha256") == sha256_file(npy_path)
-                         if emb_meta.get("sha256") else npy_path.stem == img_sha)
+                    and (emb_meta.get("sha256") or npy_path.stem == img_sha)
                 )):
-                    vec = np.load(npy_path)
+                    if preserve_groups:
+                        embedding_bytes = npy_path.read_bytes()
+                        embedding_sha256 = hashlib.sha256(embedding_bytes).hexdigest()
+                        if emb_meta.get("sha256") and emb_meta["sha256"] != embedding_sha256:
+                            continue
+                        vec = np.load(io.BytesIO(embedding_bytes), allow_pickle=False)
+                    else:
+                        vec = np.load(npy_path, allow_pickle=False)
                     if (
                         vec.shape == (512,)
                         and np.isfinite(vec).all()
@@ -861,6 +870,12 @@ def load_multimodal_records(
             )
             if preserve_groups:
                 records[-1].update(
+                    capture_binding={
+                        "manifest": str(manifest_path),
+                        "manifest_sha256": manifest_sha256,
+                        "line": line_number,
+                        "embedding_sha256": embedding_sha256 if emb_vec is not None else None,
+                    },
                     image_path=img_path if img_meta.get("path")
                     and img_path.resolve().is_relative_to(root_dir.resolve()) else None,
                     source=str(rec.get("source") or tag),
