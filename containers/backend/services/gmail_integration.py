@@ -192,7 +192,7 @@ def sync_mailbox(db, mailbox, user) -> dict:
                             raise
                     else:
                         email_id = collect_email(raw, user.id, mailbox.email_address, f"gmail:{mailbox.google_sub}")
-                        if not _queue(email_id, user, db).get("duplicate"):
+                        if not _queue(email_id, user, db, background=True).get("duplicate"):
                             count += 1
                     seen.add(message_id)
                 else:

@@ -122,7 +122,12 @@ def test_gmail_sync_preserves_page_boundary_and_rejects_cursor_regression(monkey
     monkeypatch.setattr(gmail_integration, "_refresh_token", lambda _: "fixture")
     monkeypatch.setattr(google_oauth, "provider_token", lambda _: {"access_token": "fixture"})
     monkeypatch.setattr(gmail_integration, "collect_email", lambda *_: "collected")
-    monkeypatch.setattr(email_routes, "_queue", lambda email_id, *_: queued.append(email_id) or {})
+    def queue_background(email_id, *_, background):
+        assert background is True
+        queued.append(email_id)
+        return {}
+
+    monkeypatch.setattr(email_routes, "_queue", queue_background)
     db = SimpleNamespace(commit=lambda: None)
     mailbox = SimpleNamespace(last_history_id="10", encrypted_refresh_token="fixture",
                               google_sub="fixture", email_address="test@example.test")
@@ -177,7 +182,7 @@ def test_gmail_sync_checkpoints_only_completed_history_ids(monkeypatch):
     monkeypatch.setattr(gmail_integration, "_refresh_token", lambda _: "fixture")
     monkeypatch.setattr(google_oauth, "provider_token", lambda _: {"access_token": "fixture"})
     monkeypatch.setattr(gmail_integration, "collect_email", lambda *_: "collected")
-    monkeypatch.setattr(email_routes, "_queue", lambda *_: {})
+    monkeypatch.setattr(email_routes, "_queue", lambda *_, **_options: {})
     db = SimpleNamespace(commit=lambda: None)
     mailbox = SimpleNamespace(last_history_id="10", encrypted_refresh_token="fixture",
                               google_sub="fixture", email_address="test@example.test")

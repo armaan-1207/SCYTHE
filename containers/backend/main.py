@@ -143,7 +143,7 @@ app.add_middleware(
     allow_origins=_allowed_origins,
     allow_origin_regex=None if settings.is_production else r"^chrome-extension://.*$",
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
     expose_headers=["Retry-After"],
 )

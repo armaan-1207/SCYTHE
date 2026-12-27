@@ -51,7 +51,7 @@ def _authorize_email_artifact(email_id: str, current_user: User) -> None:
         raise HTTPException(403, "Email ownership could not be established.")
 
 
-def _queue(email_id: str, owner: User, db: Session, *, reservation=None) -> dict:
+def _queue(email_id: str, owner: User, db: Session, *, reservation=None, background=False) -> dict:
     # Shared-volume lock serializes duplicate delivery across API workers. The OS
     # releases it on worker exit; no stale Redis/file lease can block later retries.
     directory = Path(SHARED_DIR) / "emails" / email_id
@@ -61,7 +61,7 @@ def _queue(email_id: str, owner: User, db: Session, *, reservation=None) -> dict
         import fcntl
         with (directory / ".ingest.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return _queue_locked(email_id, owner, db, reservation=reservation)
+            return _queue_locked(email_id, owner, db, reservation=reservation, background=background)
     except ImportError:
         # Cross-platform fallback for Windows where fcntl is not available (M34)
         try:
@@ -69,17 +69,17 @@ def _queue(email_id: str, owner: User, db: Session, *, reservation=None) -> dict
             with (directory / ".ingest.lock").open("a") as lock:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
                 try:
-                    return _queue_locked(email_id, owner, db, reservation=reservation)
+                    return _queue_locked(email_id, owner, db, reservation=reservation, background=background)
                 finally:
                     try:
                         msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
                     except OSError:
                         pass
         except (ImportError, OSError):
-            return _queue_locked(email_id, owner, db, reservation=reservation)
+            return _queue_locked(email_id, owner, db, reservation=reservation, background=background)
 
 
-def _queue_locked(email_id: str, owner: User, db: Session, *, reservation=None) -> dict:
+def _queue_locked(email_id: str, owner: User, db: Session, *, reservation=None, background=False) -> dict:
     from services.email_investigation import run_email_investigation
     if not _read(email_id, "parsed.json"):
         raise HTTPException(422, "Parsed email is missing or invalid.")
@@ -90,7 +90,10 @@ def _queue_locked(email_id: str, owner: User, db: Session, *, reservation=None) 
     # timed-out/cancelled attempt by duplicate delivery or a repeated click.
     if scan:
         return {"email_id": email_id, "scan_id": scan.id, "status": scan.status, "duplicate": True}
-    with (nullcontext(reservation) if reservation is not None else admit_heavy_scan(owner.id, db)) as retain:
+    admission = nullcontext(reservation) if reservation is not None else admit_heavy_scan(
+        owner.id, db, background=background,
+    )
+    with admission as retain:
         scan = Scan(id=str(uuid.uuid4()), user_id=owner.id, status="email_analysis_queued", url=None)
         db.add(scan)
         db.commit()
@@ -125,7 +128,7 @@ def poller_ingest(payload: EmailInvestigateRequest, authorization: str = Header(
     mailbox = settings.EMAIL_ADDRESS.strip().lower()
     if owner is None or not mailbox or binding.get("owner_user_id") != owner_id or binding.get("owner_email") != mailbox:
         raise HTTPException(403, "Email does not belong to the configured mailbox binding.")
-    return _queue(payload.email_id, owner, db)
+    return _queue(payload.email_id, owner, db, background=True)
 
 
 @email_router.post("/investigate")

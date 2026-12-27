@@ -51,4 +51,15 @@ def test_admission_frees_failed_request_slot(client):
             raise ValueError("invalid payload")
     pipeline = client.pipeline.return_value.__enter__.return_value
     pipeline.execute.assert_called_once()
-    assert pipeline.zrem.call_count == 2
+    assert pipeline.zrem.call_count == 3
+    assert pipeline.zrem.call_args.args[0] == "scythe:heavy-admission:quota:interactive:owner"
+
+
+def test_mailbox_daily_quota_is_separate_but_shares_outstanding_limits(client):
+    with heavy_admission.admit_heavy_scan("owner", None, background=True):
+        claim = client.eval.call_args.args
+        assert claim[2:5] == (
+            heavy_admission._ACTIVE_KEY,
+            "scythe:heavy-admission:quota:mailbox:owner",
+            heavy_admission._USER_ACTIVE_PREFIX + "owner",
+        )

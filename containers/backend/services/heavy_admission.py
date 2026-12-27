@@ -31,9 +31,10 @@ _CLAIM = """
 local now = tonumber(redis.call('TIME')[1])
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
 redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', now)
-local remaining = redis.call('TTL', KEYS[2])
-if tonumber(redis.call('GET', KEYS[2]) or '0') >= tonumber(ARGV[1]) then
-    return {429, math.max(1, remaining)}
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[1]) then
+    local oldest = redis.call('ZRANGE', KEYS[2], 0, 0, 'WITHSCORES')
+    return {429, math.max(1, tonumber(oldest[2]) - now)}
 end
 if redis.call('ZCARD', KEYS[3]) >= tonumber(ARGV[6]) then
     return {429, 5}
@@ -41,9 +42,8 @@ end
 if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then
     return {503, 5}
 end
-if redis.call('INCR', KEYS[2]) == 1 then
-    redis.call('EXPIRE', KEYS[2], ARGV[3])
-end
+redis.call('ZADD', KEYS[2], now + tonumber(ARGV[3]), ARGV[5])
+redis.call('EXPIRE', KEYS[2], ARGV[3])
 redis.call('ZADD', KEYS[1], now + tonumber(ARGV[4]), ARGV[5])
 redis.call('ZADD', KEYS[3], now + tonumber(ARGV[4]), ARGV[5])
 redis.call('EXPIRE', KEYS[3], ARGV[4])
@@ -74,14 +74,15 @@ def _remove_completed(client, db):
 
 
 @contextmanager
-def admit_heavy_scan(user_id, db):
+def admit_heavy_scan(user_id, db, *, background=False):
     """Yield a callback to retain the reservation after a successful enqueue."""
     if not settings.is_production:
         yield lambda _scan_id: None
         return
 
     key = "request:" + uuid4().hex
-    quota = f"scythe:heavy-admission:user:{user_id}"
+    operation = "mailbox" if background else "interactive"
+    quota = f"scythe:heavy-admission:quota:{operation}:{user_id}"
     user_active = f"{_USER_ACTIVE_PREFIX}{user_id}"
     scan_id = None
 
@@ -113,6 +114,7 @@ def admit_heavy_scan(user_id, db):
                     with client.pipeline() as pipeline:
                         pipeline.zrem(_ACTIVE_KEY, key)
                         pipeline.zrem(user_active, key)
+                        pipeline.zrem(quota, key)
                         pipeline.execute()
             except RedisError:
                 # The reservation expires if the request or Redis connection is lost.

@@ -69,6 +69,11 @@ def test_cors_exposes_retry_hint_to_allowed_browser_clients():
     assert "Retry-After" in cors_mw.kwargs["expose_headers"]
 
 
+def test_cors_allows_gmail_disconnect_for_configured_origins():
+    cors_mw = [m for m in main.app.user_middleware if "CORSMiddleware" in repr(m.cls)][0]
+    assert "DELETE" in cors_mw.kwargs["allow_methods"]
+
+
 def test_token_version_enforced_in_rest_and_websocket():
     user = SimpleNamespace(id="u1", is_active=True, is_verified=True, token_version=2)
     assert auth_deps.is_token_version_valid(user, {"sub": "u1", "tv": 2}) is True
