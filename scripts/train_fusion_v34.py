@@ -139,7 +139,20 @@ def split_development(paired, urls, seed):
     return training, validation, url_training
 
 
-def fold_local_components(paired, urls, validation, seed):
+def url_training_weights(rows, labels, paired_weight_share):
+    """Balance labels within provenance strata without fitting weights on held rows."""
+    if paired_weight_share is None or len({row["paired"] for row in rows}) == 1:
+        return legacy.compute_balanced_class_weights(labels)
+    paired_mask = np.asarray([row["paired"] for row in rows])
+    weights = np.zeros(len(labels))
+    for mask, share in ((paired_mask, paired_weight_share), (~paired_mask, 1 - paired_weight_share)):
+        if set(labels[mask]) != {0, 1}:
+            raise ValueError("Weighted URL provenance stratum lacks one label")
+        weights[mask] = legacy.compute_balanced_class_weights(labels[mask]) * share * len(labels) / mask.sum()
+    return weights
+
+
+def fold_local_components(paired, urls, validation, seed, *, paired_weight_share=None):
     """Fit URL and visual components without any outer-validation data or inner held groups."""
     url_matrix = legacy.extract_url_matrix([row["url"] for row in urls])
     url_labels = np.asarray([row["label"] for row in urls])
@@ -155,8 +168,9 @@ def fold_local_components(paired, urls, validation, seed):
         if set(labels) != {0, 1}:
             raise ValueError("URL training fold lacks one class")
         url_model = lgb.LGBMClassifier(**params)
+        weights = url_training_weights([urls[i] for i in np.flatnonzero(url_selected)], labels, paired_weight_share)
         url_model.fit(url_matrix[url_selected], labels,
-                      sample_weight=legacy.compute_balanced_class_weights(labels),
+                      sample_weight=weights,
                       feature_name=list(legacy.FEATURE_NAMES_V4))
         visible = [row for row in training if row["visual_available"]]
         if {row["label"] for row in visible} != {0, 1}:
@@ -252,10 +266,14 @@ def main(argv=None):
     parser.add_argument("--protected-inventory", type=Path, action="append", default=[],
                         help="Repeat for protected JSON URL, registrable-domain and image SHA-256 inventories")
     parser.add_argument("--observed-url-corpus", type=Path, action="append", default=[])
+    parser.add_argument("--paired-url-weight-share", type=float,
+                        help="fraction of URL component fit weight for paired captures")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--experimental-small-cohort", action="store_true")
     args = parser.parse_args(argv)
+    if args.paired_url_weight_share is not None and not 0 < args.paired_url_weight_share < 1:
+        parser.error("--paired-url-weight-share must be strictly between zero and one")
     if args.output.exists():
         parser.error("output must be a new candidate directory")
     if not args.protected_inventory and not args.experimental_small_cohort:
@@ -288,8 +306,12 @@ def main(argv=None):
     if not cohort_ready and not args.experimental_small_cohort:
         return 2
     train, validation, url_train = split_development(paired, urls, args.seed)
+    paired_training_urls = {row["canonical_url"] for row in train}
+    url_train = [{**row, "paired": row["url"] in paired_training_urls} for row in url_train]
     (url_model, visual_model, train_u, train_v, val_u, val_v, c_value,
-     url_params, url_labels) = fold_local_components(train, url_train, validation, args.seed)
+     url_params, url_labels) = fold_local_components(
+        train, url_train, validation, args.seed, paired_weight_share=args.paired_url_weight_share,
+    )
     contract = json.loads((args.base_release / "feature_contract.json").read_text(encoding="utf-8"))
     train_matrix = matrices(train, url_train, train_u, train_v, contract)
     val_url_rows = [{"url": row["canonical_url"], "label": row["label"], "domain": row["registrable_domain"]}
@@ -336,7 +358,7 @@ def main(argv=None):
                           "group", "campaign_group", "visual_group", "image_sha256", "redirect_urls"
                       )} | {"split": split}
                                  for split, rows in (("training", train), ("validation", validation)) for row in rows],
-                      "url_component_training": url_train}
+                      "url_component_training": url_train, "paired_url_weight_share": args.paired_url_weight_share}
         (staged / "development_provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
         report = legacy.write_candidate_bundle(staged, args.base_release, url_model, url_metrics, visual_artifact,
                                                visual_metrics, deep, deep_meta, quick, quick_meta, candidate_version=34)

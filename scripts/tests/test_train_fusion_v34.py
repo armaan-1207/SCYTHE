@@ -95,3 +95,14 @@ def test_fold_local_components_never_fit_held_group(monkeypatch, tmp_path):
     )
     assert set(url_oof) == set(visual_oof) == {row["canonical_url"] for row in train}
     assert set(val_url) == set(val_visual) == {row["canonical_url"] for row in validation}
+
+
+def test_url_provenance_weighting_controls_source_mass_and_balances_labels():
+    paired = np.array([True, True, False, False, False, False])
+    labels = np.array([0, 1, 0, 0, 0, 1])
+    weights = trainer.url_training_weights([{"paired": bool(flag)} for flag in paired], labels, .5)
+    assert weights[paired].sum() == pytest.approx(3)
+    assert weights[~paired].sum() == pytest.approx(3)
+    for flag in (paired, ~paired):
+        assert weights[flag & (labels == 0)].sum() == pytest.approx(1.5)
+        assert weights[flag & (labels == 1)].sum() == pytest.approx(1.5)
