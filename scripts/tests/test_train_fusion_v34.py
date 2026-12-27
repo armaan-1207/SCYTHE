@@ -106,3 +106,18 @@ def test_url_provenance_weighting_controls_source_mass_and_balances_labels():
     for flag in (paired, ~paired):
         assert weights[flag & (labels == 0)].sum() == pytest.approx(1.5)
         assert weights[flag & (labels == 1)].sum() == pytest.approx(1.5)
+
+
+def test_fpr_bound_diagnostic_excludes_ties_at_benign_boundary():
+    labels = np.r_[np.zeros(484), np.ones(3)]
+    scores = np.r_[.7, .7, np.zeros(482), .8, .7, .6]
+    result = trainer.operating_point_at_fpr_limit(labels, scores)
+    assert result["max_false_positives"] == 0
+    assert result["fp"] == 0 and result["tp"] == 1
+    assert result["fpr_wilson_upper"] <= .01
+
+
+def test_fpr_bound_diagnostic_reports_when_even_zero_false_positives_fail():
+    result = trainer.operating_point_at_fpr_limit(np.array([0, 1]), np.array([.2, .8]))
+    assert result["feasible"] is False
+    assert result["zero_false_positive_wilson_upper"] > .01

@@ -217,6 +217,35 @@ def matrices(paired, url_rows, url_scores, visual_scores, contract):
     return legacy._build_fusion_matrix_and_labels(paired, url_rows, url_scores, visual_scores, contract)
 
 
+def operating_point_at_fpr_limit(labels, scores):
+    """Measure maximum recall under the same Wilson FPR bound used for release."""
+    benign = scores[labels == 0]
+    phishing = scores[labels == 1]
+    low, high = -1, len(benign)
+    while high - low > 1:
+        mid = (low + high) // 2
+        if legacy.wilson_interval(mid, len(benign))[1] <= .01:
+            low = mid
+        else:
+            high = mid
+    if low < 0:
+        return {"feasible": False, "benign_records": len(benign),
+                "zero_false_positive_wilson_upper": legacy.wilson_interval(0, len(benign))[1]}
+
+    # The boundary score is excluded, including all ties with that score.
+    boundary = np.sort(benign)[::-1][low]
+    threshold = float(np.nextafter(boundary, np.inf))
+    if not 0 < threshold < 1:
+        return {"feasible": False, "benign_records": len(benign), "max_false_positives": low}
+    tp = int(np.count_nonzero(phishing >= threshold))
+    fp = int(np.count_nonzero(benign >= threshold))
+    return {"feasible": True, "diagnostic_threshold": threshold,
+            "max_false_positives": low, "tp": tp, "fn": len(phishing) - tp,
+            "fp": fp, "tn": len(benign) - fp, "recall": tp / len(phishing),
+            "recall_wilson_lower": legacy.wilson_interval(tp, len(phishing))[0],
+            "fpr_wilson_upper": legacy.wilson_interval(fp, len(benign))[1]}
+
+
 def fit_fusion(paired, training_matrix, validation, seed):
     deep, deep_y, _, deep_w, quick, quick_y, _, names = training_matrix
     val_deep, _, _, _, val_quick, val_labels, _, _ = validation
@@ -235,6 +264,7 @@ def fit_fusion(paired, training_matrix, validation, seed):
         model.fit(x, y, sample_weight=weights, feature_name=names)
         scores = model.booster_.predict(eval_x)
         metrics = legacy._select_oof_threshold(val_labels, scores)
+        metrics["operating_point_at_fpr_limit"] = operating_point_at_fpr_limit(val_labels, scores)
         metrics["validation_pr_auc"] = float(average_precision_score(val_labels, scores))
         metrics["validation_roc_auc"] = float(roc_auc_score(val_labels, scores))
         return model.booster_, metrics
