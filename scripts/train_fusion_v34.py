@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ import tempfile
 
 import lightgbm as lgb
 import numpy as np
+from PIL import Image
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 from sklearn.model_selection import StratifiedGroupKFold
@@ -20,7 +21,38 @@ except ImportError:
     import train_fusion_v33 as legacy
 
 
-def inventory(paired, supplements, guard):
+def screenshot_fingerprint(row):
+    path = row.get("image_path")
+    checksum = row.get("image_sha256")
+    if not path or not checksum or not path.is_file() or legacy.sha256_file(path) != checksum:
+        return None
+    try:
+        with Image.open(path) as image:
+            if image.width * image.height > 16_000_000:
+                return None
+            thumbnail = np.asarray(image.convert("L").resize((17, 16), Image.Resampling.LANCZOS))
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+    if thumbnail.std() < 8:
+        return None
+    return int.from_bytes(np.packbits((thumbnail[:, 1:] > thumbnail[:, :-1]).ravel()).tobytes(), "big")
+
+
+def fingerprint_neighbors(fingerprints, distance=4):
+    """Find close hashes using disjoint slices before checking Hamming distance."""
+    bins = defaultdict(list)
+    width = 256 // (distance + 1)
+    mask = (1 << width) - 1
+    for fingerprint in sorted(fingerprints):
+        keys = [(i, (fingerprint >> (i * width)) & mask) for i in range(distance + 1)]
+        for other in {value for key in keys for value in bins[key]}:
+            if (fingerprint ^ other).bit_count() <= distance:
+                yield fingerprint, other
+        for key in keys:
+            bins[key].append(fingerprint)
+
+
+def inventory(paired, supplements, guard, *, group_near_duplicates=False):
     """Preserve connections before deduplicating repeated URLs or exact images."""
     parent = {}
     domain_keys = set()
@@ -37,6 +69,7 @@ def inventory(paired, supplements, guard):
         parent[right] = left
 
     accepted = []
+    fingerprints = set()
     for row in paired:
         domain = row["registrable_domain"]
         seed_url = row.get("seed_url")
@@ -57,8 +90,14 @@ def inventory(paired, supplements, guard):
                           ("visual", row.get("visual_group"))):
             if key:
                 connect(domain_key, (kind, key))
+        if group_near_duplicates and (fingerprint := screenshot_fingerprint(row)) is not None:
+            connect(domain_key, ("fingerprint", fingerprint))
+            fingerprints.add(fingerprint)
+            row = {**row, "visual_fingerprint": f"{fingerprint:064x}"}
         accepted.append(row)
 
+    for left, right in fingerprint_neighbors(fingerprints):
+        connect(("fingerprint", left), ("fingerprint", right))
     domain_groups = {key[1]: find(key) for key in domain_keys}
     group_names = {}
     for domain, root in sorted(domain_groups.items()):
@@ -286,6 +325,37 @@ def fit_fusion(paired, training_matrix, validation, seed):
                                     "comparison": {name: result[1] for name, result in variants.items()}})
 
 
+def compare_validation_scores(validation, url_scores, visual_scores, quick_scores, deep_scores):
+    """Compare components and fusion on identical held records at the release FPR bound."""
+    labels = np.array([row["label"] for row in validation])
+    urls = [row["canonical_url"] for row in validation]
+    visual_available = np.array([url in visual_scores for url in urls])
+    scores = {
+        "url_component": np.array([url_scores[url] for url in urls]),
+        "visual_component": np.array([visual_scores.get(url, np.nan) for url in urls]),
+        "quick_fusion": quick_scores,
+        "deep_fusion": deep_scores,
+    }
+    report = {}
+    for subset, mask in (("all_paired", np.ones(len(labels), dtype=bool)), ("visual_available", visual_available)):
+        subset_labels = labels[mask]
+        counts = Counter(map(int, subset_labels))
+        entry = {"phishing": counts[1], "benign": counts[0], "scores": {}}
+        for name, probabilities in scores.items():
+            selected = probabilities[mask]
+            available = np.isfinite(selected)
+            metrics = {"available": int(available.sum())}
+            if min(counts[0], counts[1]) and available.all():
+                metrics.update(
+                    pr_auc=float(average_precision_score(subset_labels, selected)),
+                    roc_auc=float(roc_auc_score(subset_labels, selected)),
+                    at_fpr_limit=operating_point_at_fpr_limit(subset_labels, selected),
+                )
+            entry["scores"][name] = metrics
+        report[subset] = entry
+    return report
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--training-dir", type=Path, default=legacy.DEFAULT_TRAINING_DIR)
@@ -328,7 +398,9 @@ def main(argv=None):
             guard.domains.add(legacy.registrable_domain(domain))
         guard.image_shas.update(protected.get("image_sha256", []))
     paired = legacy.load_multimodal_records(args.training_dir, guard, args.secondary_dir, preserve_groups=True)
-    paired, urls, conflicts, sorted_groups = inventory(paired, list(supplement_rows(args.observed_url_corpus)), guard)
+    paired, urls, conflicts, sorted_groups = inventory(
+        paired, list(supplement_rows(args.observed_url_corpus)), guard, group_near_duplicates=True,
+    )
     counts = Counter(row["label"] for row in paired)
     cohort_ready = len(paired) >= 10_000 and min(counts[0], counts[1]) >= 4_000
     print(json.dumps({"paired_counts": counts, "url_rows": len(urls), "groups": len(set(sorted_groups.values())),
@@ -351,6 +423,9 @@ def main(argv=None):
     indices = np.cumsum([0, *[3 if row["canonical_url"] in val_v else 2 for row in validation[:-1]]])
     val_matrix = (val_matrix[0][indices], *val_matrix[1:])
     (quick, quick_meta), (deep, deep_meta) = fit_fusion(train, train_matrix, val_matrix, args.seed)
+    validation_comparison = compare_validation_scores(
+        validation, val_u, val_v, quick.predict(val_matrix[4]), deep.predict(val_matrix[0]),
+    )
     for metrics in (quick_meta, deep_meta):
         metrics["development_operating_point"] = metrics["deployment_threshold"]
         metrics["deployment_threshold"] = (
@@ -385,11 +460,14 @@ def main(argv=None):
                       "supplements": {str(p): legacy.sha256_file(p) for p in args.observed_url_corpus},
                       "paired": [{key: row.get(key) for key in (
                           "capture_id", "captured_at_utc", "canonical_url", "seed_url", "label", "source", "supervision",
-                          "group", "campaign_group", "visual_group", "image_sha256", "redirect_urls"
+                          "group", "campaign_group", "visual_group", "visual_fingerprint", "image_sha256", "redirect_urls"
                       )} | {"split": split}
                                  for split, rows in (("training", train), ("validation", validation)) for row in rows],
                       "url_component_training": url_train, "paired_url_weight_share": args.paired_url_weight_share}
         (staged / "development_provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+        (staged / "validation_comparison.json").write_text(
+            json.dumps(validation_comparison, indent=2) + "\n", encoding="utf-8",
+        )
         report = legacy.write_candidate_bundle(staged, args.base_release, url_model, url_metrics, visual_artifact,
                                                visual_metrics, deep, deep_meta, quick, quick_meta, candidate_version=34)
         staged.rename(args.output)

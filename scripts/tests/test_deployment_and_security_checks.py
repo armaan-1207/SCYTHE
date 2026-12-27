@@ -202,6 +202,36 @@ def test_security_scan_propagates_nonzero_scanner_exit(tmp_path, monkeypatch):
     assert not json.loads((tmp_path / "summary.json").read_text())["passed"]
 
 
+@pytest.mark.parametrize("reported_id", ["matching", "different", None])
+def test_image_scan_requires_report_for_the_inspected_image(tmp_path, monkeypatch, reported_id):
+    image_id = "sha256:" + "a" * 64
+    monkeypatch.delenv("TRIVY_BIN", raising=False)
+    monkeypatch.setattr(security.shutil, "which", lambda name: name)
+    monkeypatch.setattr(
+        security.subprocess, "run",
+        lambda command, **kwargs: security.subprocess.CompletedProcess(command, 0, image_id + "\n"),
+    )
+    output = tmp_path / "image-0.json"
+    # A previous run's evidence must never stand in for a missing report.
+    output.write_text(json.dumps({"Metadata": {"ImageID": image_id}}))
+
+    def scan(command, **_kwargs):
+        assert command[command.index("--image-src") + 1] == "docker"
+        assert not output.exists()
+        if reported_id is not None:
+            identifier = image_id if reported_id == "matching" else "sha256:" + "b" * 64
+            output.write_text(json.dumps({"Metadata": {"ImageID": identifier}}))
+        return 0
+
+    monkeypatch.setattr(security, "run", scan)
+    passed = reported_id == "matching"
+    assert security.main(["--checks", "images", "--images", "fixture:local", "--output", str(tmp_path)]) == int(not passed)
+    result, = json.loads((tmp_path / "summary.json").read_text())["results"]
+    assert result["passed"] == passed
+    assert result["image_id"] == image_id
+    assert result.get("report") == ("image-0.json" if passed else None)
+
+
 def test_dependency_gate_includes_model_worker_and_propagates_its_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(security.importlib.util, "find_spec", lambda _name: object())
     commands = []

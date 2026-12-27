@@ -71,10 +71,11 @@ def main(argv=None):
     output.mkdir(parents=True, exist_ok=True)
     results = []
 
-    def record(name, command=None, error=None, cwd=ROOT):
+    def record(name, command=None, error=None, cwd=ROOT, *, quiet=False):
         code = 2 if error else run(command, cwd=cwd)
         results.append({"check": name, "exit_code": code, "passed": code == 0, "error": error})
-        print(f"{name}: {'PASS' if code == 0 else 'FAIL'}", flush=True)
+        if not quiet:
+            print(f"{name}: {'PASS' if code == 0 else 'FAIL'}", flush=True)
 
     if "secrets" in args.checks:
         executable = os.getenv("GITLEAKS_BIN") or shutil.which("gitleaks")
@@ -139,23 +140,43 @@ def main(argv=None):
             record("images", error="Docker and native Trivy or a checksum-pinned Trivy image are required")
         else:
             for index, image in enumerate(args.images):
-                exists = subprocess.run([docker, "image", "inspect", image], stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL).returncode == 0
-                if not exists:
-                    record(image, error="Required local image missing")
+                inspection = subprocess.run(
+                    [docker, "image", "inspect", "--format", "{{.Id}}", image],
+                    capture_output=True, text=True, check=False,
+                )
+                image_id = inspection.stdout.strip()
+                if inspection.returncode or not image_id.startswith("sha256:"):
+                    record(image, error="Required local image ID unavailable")
                     continue
                 report = f"image-{index}.json"
-                scan = ["image", "--no-progress", "--scanners", "vuln", "--severity", "HIGH,CRITICAL", "--exit-code", "1",
-                        "--format", "json", "--timeout", "15m"]
+                report_path = output / report
+                try:
+                    report_path.unlink(missing_ok=True)
+                except OSError:
+                    record(image, error="Could not clear previous image report")
+                    continue
+                scan = ["image", "--image-src", "docker", "--no-progress", "--scanners", "vuln",
+                        "--severity", "HIGH,CRITICAL", "--exit-code", "1", "--format", "json", "--timeout", "15m"]
                 if trivy:
-                    command = [trivy, *scan, "--output", str(output / report), image]
+                    command = [trivy, *scan, "--output", str(report_path), image]
                 else:
                     command = [docker, "run", "--rm", "--mount",
                                "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock,readonly",
                                "--mount", f"type=bind,source={output},target=/reports",
                                "-v", "scythe_trivy_cache:/root/.cache/trivy", args.trivy_image,
                                *scan, "--output", f"/reports/{report}", image]
-                record(image, command)
+                record(image, command, quiet=True)
+                result = results[-1]
+                result["image_id"] = image_id
+                try:
+                    payload = json.loads(report_path.read_text(encoding="utf-8"))
+                    if payload["Metadata"]["ImageID"] != image_id:
+                        raise ValueError("Scanned image ID differs from inspected Docker image ID")
+                    result["report"] = report
+                except (OSError, ValueError, KeyError, TypeError):
+                    result.update(passed=False, exit_code=result["exit_code"] or 2,
+                                  error="Missing, invalid, or mismatched image report")
+                print(f"{image}: {'PASS' if result['passed'] else 'FAIL'}", flush=True)
     summary = {"timestamp": datetime.now(timezone.utc).isoformat(), "requested_checks": args.checks,
                "passed": bool(results) and all(item["passed"] for item in results), "results": results}
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

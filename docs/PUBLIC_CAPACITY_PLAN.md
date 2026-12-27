@@ -25,6 +25,18 @@ The Vercel dashboard is the first deployment. A stable HTTPS Docker backend is t
 
 Use `python scripts/staging_load.py --help` for the bounded HTTP test. Supply a dedicated staging origin, an operator-controlled scan fixture and test-account tokens kept outside Git. Collect scan completion times, queue metrics and resource usage separately. The first loopback health check returned HTTP 200 for all 60 requests at concurrency six. It exercised the existing Nginx endpoint only and provides no public capacity estimate.
 
+### Launch burst acceptance
+
+The launch target is 1,000 users and 20 simultaneous deep submissions. At least 19 of the 20 must have a usable, scored report within 60 seconds of first submission, including time waiting to retry and poll. Repeat the burst during a 60-minute mixed staging run. Keep the model's warm scoring latency separate from report completion.
+
+Once the release is qualified, run the following against the private staging origin. Use 20 distinct staging accounts and their short-lived tokens. Use an operator-controlled HTTPS fixture whose query string can vary so each request runs a fresh scan.
+
+```text
+python scripts/staging_load.py --confirm-staging --deep-burst --origin <staging-origin> --fixture-url <controlled-fixture> --tokens-file <ignored-test-tokens.json> --release-manifest-sha256 <qualified-manifest-sha256> --output <unique-burst-report.json>
+```
+
+Pass `--ca-bundle` when staging uses a private CA. The script honors bounded `Retry-After` delays for 429 and 503, polls the accepted scan ID, and verifies that another test account receives 404. A late, failed or unscored report counts as a miss. A duplicate accepted scan ID or failed access check fails the burst. Placeholder reports support a plumbing test, which cannot satisfy this gate. The command measures one burst. Schedule repetitions alongside the existing mixed workload and retain the resource telemetry, version and cost evidence for the full hour.
+
 ## Scale out when measurements justify it
 
 1. Split inference and heavy processing by workload. Set concurrency from measured memory per job and service time. Add an admission budget and scale on queue age as well as queue depth. Test quick-task latency while deep jobs run and while workers restart. Separate the Gmail workload if it delays scan jobs.

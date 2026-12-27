@@ -861,6 +861,8 @@ def load_multimodal_records(
             )
             if preserve_groups:
                 records[-1].update(
+                    image_path=img_path if img_meta.get("path")
+                    and img_path.resolve().is_relative_to(root_dir.resolve()) else None,
                     source=str(rec.get("source") or tag),
                     supervision=str(rec.get("label_confidence") or rec.get("cohort") or "historical_manifest"),
                     seed_url=normalize_url(seed_url) or "",

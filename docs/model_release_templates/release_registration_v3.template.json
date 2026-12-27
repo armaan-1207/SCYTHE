@@ -1,0 +1,29 @@
+{
+  "schema_version": "scythe_release_registration_v3",
+  "status": "draft_not_scored",
+  "registered_at_utc": "",
+  "operator": "",
+  "independent_evidence_reviewed_by": "",
+  "operator_attested_model_metrics_uninspected": false,
+  "labels_independently_supported": false,
+  "all_existing_and_examined_groups_in_exclusions": false,
+  "model_version": "",
+  "feature_contract_version": "scythe_fusion_v2",
+  "supported_paths": ["quick_url", "deep_url"],
+  "runtime_source_sha256": {},
+  "bindings": {
+    "models_by_path": {"path": "models_by_path.json", "sha256": ""},
+    "feature_contract": {"path": "feature_contract.json", "sha256": ""},
+    "policy": {"path": "approved_policy.json", "sha256": ""},
+    "thresholds": {"path": "thresholds.json", "sha256": ""},
+    "source_code": {"path": "source_code.tar.gz", "sha256": ""},
+    "protocol": {"path": "protocol.json", "sha256": ""},
+    "cohort": {"path": "cohort.jsonl", "sha256": ""},
+    "independent_evidence": {"path": "independent_evidence.jsonl", "sha256": ""},
+    "excluded_groups": {"path": "excluded_groups.json", "sha256": ""},
+    "review_decisions": {"path": "REVIEW_DECISIONS.jsonl", "sha256": ""},
+    "quarantine_records": {"path": "quarantine_records.json", "sha256": ""},
+    "reviewer_attestation": {"path": "REVIEWER_ATTESTATION.md", "sha256": ""},
+    "candidate_freeze": {"path": "candidate_freeze.json", "sha256": ""}
+  }
+}

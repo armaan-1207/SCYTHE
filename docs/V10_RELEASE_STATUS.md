@@ -1,0 +1,30 @@
+# SCYTHE v10 release verification
+
+The public release is pending model qualification and a successful sustained staging test. The launch target is 1,000 users and 20 simultaneous deep submissions. At least 19 of 20 must receive a scored report within 60 seconds of the first submission, including retries and queue time.
+
+## v10 workflow and evidence
+
+| Requirement in PROJECT_v10.pdf | Implementation and release check |
+| --- | --- |
+| Extension quick scan, cache and badge, pages 1–2 and 12 | Quick scan API and extension navigation. Verify a new scan and a cache hit, authentication, history, and expected badge or warning. |
+| Browser evidence, parallel analysis and consistency, pages 3–5 and 7–9 | Stage 2, isolated capture, Celery and fusion. Verify a report after both analysis tasks, and verify timeout and worker recovery. |
+| Result delivery and alerting, pages 2 and 6–7 | WebSocket and alert pipeline. Verify report ownership, warning severity and incident deduplication. Unavailable scoring stays UNKNOWN. |
+| Email intake and parallel analysis, pages 10–11 | Email investigation tasks and consistency callback. Verify Gmail consent, sync, reconnect and disconnect on a test mailbox. Exercise .eml independently. |
+| Manual URL and file scans, page 13 | Manual scan services. Verify quick and deep reports and file intake separately. The phishing detector does not qualify file malware detection. |
+
+## Model comparison
+
+The archived v33 report recorded 97.37% deep recall on an evaluation where all 2,050 phishing records came from one source. Benign records came from CISA or Tranco. Archived v26, v31, v32 and v33 reports bind the same holdout digest. Their historical results cannot establish independent qualification for the next release. The earlier v30 component metrics also use a different task and cohort.
+
+On the grouped v34 experiment with 124 phishing and 485 benign records, deep fusion detected 59 phishing records and quick fusion detected 48 at operating points that met the Wilson false-positive cap. Deep recall was 47.58% and its Wilson lower bound was 39.00%. The deep ROC-AUC of 0.9709 describes ranking across thresholds. It does not measure recall at the required false-positive limit.
+
+A separate matched development run used the same 663 records for URL, quick and deep scoring. At the allowed false-positive bound, URL alone caught 60 of 178 phishing records (33.7%), quick fusion caught zero, and deep fusion caught 51 (28.7%). Among the 655 records with visual scores, the visual component caught 8 of 171 phishing records. Deep fusion had the highest ranking score on all 663 records (ROC-AUC 0.971), while URL alone caught more phishing at the accepted false-positive bound. These are experimental results. The different split prevents interpreting the two v34 runs as a direct regression.
+
+The next eligible candidate must clear development gates and freeze before collecting the independently reviewed holdout. The last preflight found an unsupported registration format and was missing four bindings. Use the [fresh registration instructions](model_release_templates/README.md) to supply the review decisions, quarantine records, reviewer attestation and candidate freeze.
+
+## Deployment gates
+
+- The [earlier standard CI](https://github.com/armaan-1207/SCYTHE/actions/runs/52120295925) and [earlier image and browser run](https://github.com/armaan-1207/SCYTHE/actions/runs/52118296723) apply to their recorded revisions. Verify both suites for the release revision and record image IDs. The active local stack must be checked separately.
+- The private Azure staging run completed 40 paced deep scans with 13.16 seconds p95, with model scoring disabled. A separate six-client burst required about 165–168 seconds including retries. The VM was deallocated at the start of this implementation. Follow the [capacity protocol](PUBLIC_CAPACITY_PLAN.md) on a dedicated host and require the expected qualified bundle in scored reports.
+- Verify the Vercel preview against the authenticated backend before opening public access. Supply the OAuth configuration through the backend and complete live sign-in and mailbox checks. See [Google's Gmail scope requirements](https://developers.google.com/workspace/gmail/api/auth/scopes).
+- Include compute, storage, backups, traffic, taxes and credit expiry in the cost estimate. Spending above ₹2,000 per month after credits requires owner approval. Rehearse restoration and rollback before changing public traffic.

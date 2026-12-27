@@ -1,0 +1,9 @@
+{
+  "schema_version": "scythe_candidate_freeze_v1",
+  "frozen_at_utc": "",
+  "model_version": "",
+  "model_sha256_by_path": {"quick_url": "", "deep_url": ""},
+  "feature_contract_sha256": "",
+  "thresholds_sha256": "",
+  "policy_sha256": ""
+}

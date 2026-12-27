@@ -121,3 +121,26 @@ def test_fpr_bound_diagnostic_reports_when_even_zero_false_positives_fail():
     result = trainer.operating_point_at_fpr_limit(np.array([0, 1]), np.array([.2, .8]))
     assert result["feasible"] is False
     assert result["zero_false_positive_wilson_upper"] > .01
+
+
+def test_near_duplicate_groups_connect_distinct_domains_before_split(tmp_path, monkeypatch):
+    paired = list(records())
+    base = (1 << 255) | (1 << 140)
+    fingerprints = {paired[4]["canonical_url"]: base, paired[6]["canonical_url"]: base ^ 15,
+                    paired[8]["canonical_url"]: base ^ 255}
+    monkeypatch.setattr(trainer, "screenshot_fingerprint",
+                        lambda row: fingerprints.get(row["canonical_url"]))
+    retained, _, _, groups = trainer.inventory(paired, [], empty_guard(tmp_path), group_near_duplicates=True)
+    assert len(retained) == len(paired)
+    assert len({groups[paired[i]["registrable_domain"]] for i in (4, 6, 8)}) == 1
+    assert groups[paired[10]["registrable_domain"]] != groups[paired[4]["registrable_domain"]]
+
+
+def test_validation_comparison_does_not_count_missing_visual_scores_as_safe():
+    paired = [{"canonical_url": str(i), "label": i % 2} for i in range(6)]
+    scores = np.array([.2, .7, .3, .8, .4, .9])
+    url = dict(zip((row["canonical_url"] for row in paired), scores))
+    report = trainer.compare_validation_scores(paired, url, {"0": .2, "1": .9}, scores, scores)
+    assert report["all_paired"]["scores"]["visual_component"] == {"available": 2}
+    aligned = report["visual_available"]["scores"]
+    assert aligned["visual_component"]["roc_auc"] == aligned["deep_fusion"]["roc_auc"] == 1.0
