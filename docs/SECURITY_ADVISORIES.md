@@ -1,5 +1,26 @@
 # Security & Vulnerability Advisory Assessment
 
+## Numeric inference and browser runtime follow-up
+
+The replacement inference image `ee5d61610d3b` excludes the native LightGBM
+library. It scored the converted URL, quick, and deep models as UID 10001
+with no network and all capabilities dropped. The v33 numeric and native
+outputs differed by at most 5.6×10⁻¹⁷ across 768 development test vectors,
+including missing and zero-valued features. The vulnerable library remains
+in the trusted training environment pending an upstream fix.
+
+Browser image `c5995e71bfa7` uses the pinned Ubuntu runtime, preserves the
+Chromium revision and reference emoji font, and selects grayscale antialiasing.
+All ten offline screenshot hashes matched the previous Debian image, including
+multilingual and login layouts. This panel checks rendering compatibility.
+Fresh qualification still measures the complete deployed model workflow.
+Trivy reported zero High or Critical findings for both exact images on
+27 December. Scanner output and screenshot hash reports are under
+`../../audit-output/image-v10-20261227/` from this document.
+The hosted Docker workflow on `9f5d121` then passed the full image gate,
+authenticated browser tests, extension authentication, and encrypted backup
+and restore. [GitHub Actions run](https://github.com/armaan-1207/SCYTHE/actions/runs/52118296723)
+
 ## December 2026 rebuild status
 
 High and Critical Trivy scans passed for the rebuilt Nginx, Redis, socket

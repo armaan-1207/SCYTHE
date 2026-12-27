@@ -130,6 +130,16 @@ The partitions differ from v33, so these estimates do not measure a version-to-v
 lift. Keep v34 as development evidence. Its artifacts and source inventories are
 under `../training_v33/candidate_v34_grouped_20261227T144129/`.
 
+A training-only supplement of 24,000 historical PhiUSIIL URLs, sampled equally
+by publisher class before exclusions, left the paired validation membership
+unchanged. Deep detected 73 of 124 phishing and flagged three of 484 benign
+(50.07% recall lower bound, 1.81% FPR upper bound). Quick detected 64 phishing
+and flagged four benign (42.90% recall lower bound, 2.11% FPR upper bound).
+The supplement improved deep recall at the recorded diagnostic operating point
+and reduced quick recall. Neither path passed. The archive checksum, sampling
+record, and experiment log are under `../audit-output/v34-uci-development/`.
+[PhiUSIIL source and CC BY 4.0 license](https://archive.ics.uci.edu/dataset/967/phiusiil%2Bphishing%2Burl%2Bdataset)
+
 ## 6. Deployment and verification runbook
 
 1. **Vercel first.** The dashboard is already accessible. Keep its design and routes. The default deployment publishes only UI assets. Configure Git integration with `dashboard` as the root when the team is ready. Keep OAuth secrets, models, research data, and private evidence off Vercel. [Dashboard deployment guide](VERCEL_DASHBOARD.md)
