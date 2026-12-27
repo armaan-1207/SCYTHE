@@ -73,9 +73,22 @@ def _remove_completed(client, db):
             pipeline.execute()
 
 
+def _admission_client():
+    return Redis.from_url(settings.REDIS_SECURITY_URL, socket_connect_timeout=2, socket_timeout=2,
+                          decode_responses=True)
+
+
+def _release_request(client, key, user_active, quota):
+    with client.pipeline() as pipeline:
+        pipeline.zrem(_ACTIVE_KEY, key)
+        pipeline.zrem(user_active, key)
+        pipeline.zrem(quota, key)
+        pipeline.execute()
+
+
 @contextmanager
-def admit_heavy_scan(user_id, db, *, background=False):
-    """Yield a callback to retain the reservation after a successful enqueue."""
+def admit_heavy_scan(user_id, db, *, background=False, pending_capture=None):
+    """Retain a queued scan or wait to release a timed-out capture's reservation."""
     if not settings.is_production:
         yield lambda _scan_id: None
         return
@@ -90,8 +103,14 @@ def admit_heavy_scan(user_id, db, *, background=False):
         nonlocal scan_id
         scan_id = accepted_scan_id
 
-    with Redis.from_url(settings.REDIS_SECURITY_URL, socket_connect_timeout=2, socket_timeout=2,
-                        decode_responses=True) as client:
+    def release_after_capture(_future):
+        try:
+            with _admission_client() as cleanup_client:
+                _release_request(cleanup_client, key, user_active, quota)
+        except RedisError:
+            logger.warning("Could not release a completed capture reservation")
+
+    with _admission_client() as client:
         try:
             _remove_completed(client, db)
             response, retry = client.eval(_CLAIM, 3, _ACTIVE_KEY, quota, user_active,
@@ -110,12 +129,10 @@ def admit_heavy_scan(user_id, db, *, background=False):
             try:
                 if scan_id:
                     client.eval(_BIND, 2, _ACTIVE_KEY, user_active, key, f"scan:{scan_id}:{user_id}")
+                elif pending_capture:
+                    pending_capture[0].add_done_callback(release_after_capture)
                 else:
-                    with client.pipeline() as pipeline:
-                        pipeline.zrem(_ACTIVE_KEY, key)
-                        pipeline.zrem(user_active, key)
-                        pipeline.zrem(quota, key)
-                        pipeline.execute()
+                    _release_request(client, key, user_active, quota)
             except RedisError:
                 # The reservation expires if the request or Redis connection is lost.
                 logger.warning("Could not settle a heavy scan admission reservation")

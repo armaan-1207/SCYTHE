@@ -1,5 +1,6 @@
 """Admission contract checks for the v10 heavy request paths."""
 
+from concurrent.futures import Future
 from unittest.mock import MagicMock
 
 import pytest
@@ -63,3 +64,18 @@ def test_mailbox_daily_quota_is_separate_but_shares_outstanding_limits(client):
             "scythe:heavy-admission:quota:mailbox:owner",
             heavy_admission._USER_ACTIVE_PREFIX + "owner",
         )
+
+
+def test_timed_out_running_capture_holds_admission_until_finished(client):
+    pending = []
+    capture = Future()
+    assert capture.set_running_or_notify_cancel()
+    with pytest.raises(TimeoutError):
+        with heavy_admission.admit_heavy_scan("owner", None, pending_capture=pending):
+            pending.append(capture)
+            raise TimeoutError
+    client.pipeline.assert_not_called()
+    capture.set_result(None)
+    pipeline = client.pipeline.return_value.__enter__.return_value
+    assert pipeline.zrem.call_count == 3
+    pipeline.execute.assert_called_once()

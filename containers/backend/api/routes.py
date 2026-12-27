@@ -110,14 +110,15 @@ def full_scan(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    with admit_heavy_scan(current_user.id, db) as retain:
-        result = _run_full_scan(payload, db, current_user)
+    pending_capture = []
+    with admit_heavy_scan(current_user.id, db, pending_capture=pending_capture) as retain:
+        result = _run_full_scan(payload, db, current_user, pending_capture)
         if result.status == "QUEUED":
             retain(result.scan_id)
         return result
 
 
-def _run_full_scan(payload, db, current_user):
+def _run_full_scan(payload, db, current_user, pending_capture):
     url_str = str(payload.url)
     
     # 1. Quick cache check
@@ -151,9 +152,9 @@ def _run_full_scan(payload, db, current_user):
     except CaptureUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (TimeoutError, concurrent.futures.TimeoutError) as exc:
-        if future is not None:
-            future.cancel()
-        logger.warning("Server capture timed out for url=%s", url_str)
+        if future is not None and not future.cancel():
+            pending_capture.append(future)
+        logger.warning("Server capture timed out")
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="Server capture timed out. Please try again shortly.",
