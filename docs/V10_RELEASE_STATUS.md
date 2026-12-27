@@ -22,6 +22,8 @@ A separate matched development run used the same 663 records for URL, quick and 
 
 The follow-up false-positive constrained comparison used the same paired assignments and URL training inventory as the 609-record grouped experiment. At the approved bound, the deep interaction model caught 59 of 124 phishing records, the regularized model caught 49, and the shallow model caught 37. Both quick models caught 48. Selecting by recall at the approved bound kept the existing winning model on this split. Neither path qualified, and this experiment supplies no new holdout evidence.
 
+The character TF-IDF challenger used the same 26,366 URL training records and 609 grouped validation records. The vocabulary and IDF were fitted on training URLs. Balanced logistic regression with C of 0.1, 1 and 10 caught 0, 1 and 4 of 124 phishing records at the approved bound. The existing lexical LightGBM caught 48 with the same 485 benign records and zero observed false positives. Keep LightGBM as the URL baseline. The reproducible diagnostic and metrics are in the workspace under `audit-output/v10-url-tfidf-comparison`.
+
 The next eligible candidate must clear development gates and freeze before collecting the independently reviewed holdout. The last preflight found an unsupported registration format and was missing four bindings. Use the [fresh registration instructions](model_release_templates/README.md) to supply the review decisions, quarantine records, reviewer attestation and candidate freeze.
 
 ## Deployment gates
