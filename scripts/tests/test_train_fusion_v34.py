@@ -52,6 +52,23 @@ def test_grouped_loader_binds_capture_and_embedding_bytes(tmp_path):
     assert not trainer.legacy.load_multimodal_records(tmp_path, guard, tranco_path=None, preserve_groups=True)
 
 
+def test_phish360_inventory_requires_matching_url_domains_and_archive_binding(tmp_path):
+    path = tmp_path / "exclusion.json"
+    inventory = {
+        "purpose": "Phish360 URL-model training exclusion",
+        "archive_sha256": "a" * 64,
+        "source_count": 10_748,
+        "urls": ["https://example.com/"],
+        "registrable_domains": ["example.com"],
+    }
+    path.write_text(json.dumps(inventory), encoding="utf-8")
+    assert trainer.read_phish360_exclusions(path) == inventory
+    for change in ({"registrable_domains": ["example.org"]}, {"archive_sha256": ""}, {"source_count": 1}):
+        path.write_text(json.dumps({**inventory, **change}), encoding="utf-8")
+        with pytest.raises(ValueError, match="Incomplete or invalid"):
+            trainer.read_phish360_exclusions(path)
+
+
 def test_dependencies_are_connected_before_deduplication_and_conflicts_are_excluded(tmp_path):
     paired = list(records())
     paired[0]["campaign_group"] = paired[20]["campaign_group"] = "campaign"

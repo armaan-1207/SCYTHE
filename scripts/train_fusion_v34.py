@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import tempfile
 
 import lightgbm as lgb
@@ -376,6 +377,27 @@ def compare_validation_scores(validation, url_scores, visual_scores, quick_score
     return report
 
 
+def read_phish360_exclusions(path):
+    inventory = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(inventory, dict):
+        raise ValueError("Phish360 exclusion inventory must be a JSON object")
+    urls = inventory.get("urls")
+    domains = inventory.get("registrable_domains")
+    digest = inventory.get("archive_sha256")
+    if (inventory.get("purpose") != "Phish360 URL-model training exclusion"
+            or inventory.get("source_count") != 10_748
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not isinstance(urls, list) or not urls
+            or not isinstance(domains, list) or not domains
+            or any(not isinstance(url, str) or legacy.normalize_url(url) != url for url in urls)
+            or any(not isinstance(domain, str) or legacy.registrable_domain(domain) != domain for domain in domains)
+            or len(set(urls)) != len(urls) or len(set(domains)) != len(domains)
+            or len(urls) > inventory["source_count"]
+            or {legacy.registrable_domain(url) for url in urls} != set(domains)):
+        raise ValueError("Incomplete or invalid Phish360 URL/domain exclusion inventory")
+    return inventory
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--training-dir", type=Path, default=legacy.DEFAULT_TRAINING_DIR)
@@ -385,6 +407,8 @@ def main(argv=None):
                         help="Repeat for all protected evaluation JSONL manifests")
     parser.add_argument("--protected-inventory", type=Path, action="append", default=[],
                         help="Repeat for protected JSON URL, registrable-domain and image SHA-256 inventories")
+    parser.add_argument("--phish360-exclusions", type=Path,
+                        help="Checksum-bound Phish360 URL and domain inventory from the original archive")
     parser.add_argument("--observed-url-corpus", type=Path, action="append", default=[])
     parser.add_argument("--paired-url-weight-share", type=float,
                         help="fraction of URL component fit weight for paired captures")
@@ -396,7 +420,7 @@ def main(argv=None):
         parser.error("--paired-url-weight-share must be strictly between zero and one")
     if args.output.exists():
         parser.error("output must be a new candidate directory")
-    if not args.protected_inventory and not args.experimental_small_cohort:
+    if (not args.protected_inventory or not args.phish360_exclusions) and not args.experimental_small_cohort:
         parser.error("provide the protected-domain and Phish360 URL-training exclusion inventories")
     guard = legacy.HoldoutGuard(args.protected_holdout[0])
     for path in args.protected_holdout[1:]:
@@ -417,6 +441,14 @@ def main(argv=None):
         for domain in protected.get("registrable_domains", []):
             guard.domains.add(legacy.registrable_domain(domain))
         guard.image_shas.update(protected.get("image_sha256", []))
+    if args.phish360_exclusions:
+        try:
+            phish360 = read_phish360_exclusions(args.phish360_exclusions)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        guard.urls.update(phish360["urls"])
+        guard.www_stripped_urls.update(map(legacy.strip_www_url, phish360["urls"]))
+        guard.domains.update(phish360["registrable_domains"])
     for source in (args.training_dir, args.secondary_dir):
         if not (source / "manifest.jsonl").is_file():
             parser.error(f"required development manifest missing: {source / 'manifest.jsonl'}")
@@ -480,6 +512,9 @@ def main(argv=None):
         provenance = {"seed": args.seed, "paired_counts": counts, "label_conflict_urls": conflicts,
                       "protected_inventories": {str(p): legacy.sha256_file(p)
                                                 for p in [*args.protected_holdout, *args.protected_inventory]},
+                      "phish360_exclusions_sha256": (
+                          legacy.sha256_file(args.phish360_exclusions) if args.phish360_exclusions else None
+                      ),
                       "supplements": {str(p): legacy.sha256_file(p) for p in args.observed_url_corpus},
                       "paired": [{key: row.get(key) for key in (
                           "capture_id", "captured_at_utc", "canonical_url", "seed_url", "label", "source", "supervision",
