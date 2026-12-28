@@ -72,8 +72,10 @@ def test_additional_capture_manifest_is_bound_and_required(tmp_path):
     with pytest.raises(FileNotFoundError, match="Required capture manifest missing"):
         trainer.legacy.load_multimodal_records(tmp_path, guard, additional_dirs=(tmp_path / "missing",))
     img.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="Additional capture image checksum failed"):
+    with pytest.raises(ValueError, match="Capture image checksum failed"):
         trainer.legacy.load_multimodal_records(tmp_path, guard, additional_dirs=(extra,))
+    with pytest.raises(ValueError, match="Capture image checksum failed"):
+        trainer.legacy.load_multimodal_records(extra, guard, require_capture_images=True)
 
 
 def test_phish360_inventory_requires_matching_url_domains_and_archive_binding(tmp_path):

@@ -727,6 +727,7 @@ def load_multimodal_records(
     *,
     preserve_groups: bool = False,
     additional_dirs: tuple[Path, ...] = (),
+    require_capture_images: bool = False,
 ) -> list[dict[str, Any]]:
     """Merge and deduplicate clean non-holdout paired multimodal records from v33 + v32 + salvaged_reextracted."""
     tranco_10k_domains: set[str] = set()
@@ -810,11 +811,11 @@ def load_multimodal_records(
             if img_sha and (guard.is_image_blocked(img_sha) or (img_sha in seen_shas and not preserve_groups)):
                 continue
             img_path = root_dir / str(img_meta.get("path") or "")
-            if tag == "additional_capture" and (
+            if (require_capture_images or tag == "additional_capture") and (
                 not img_sha or not img_path.resolve().is_relative_to(root_dir.resolve())
                 or not img_path.is_file() or sha256_file(img_path) != img_sha
             ):
-                raise ValueError(f"Additional capture image checksum failed: {manifest_path}:{line_number}")
+                raise ValueError(f"Capture image checksum failed: {manifest_path}:{line_number}")
 
             emb_vec: np.ndarray | None = None
             embedding_sha256 = None

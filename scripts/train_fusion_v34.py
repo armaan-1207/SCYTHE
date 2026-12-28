@@ -516,10 +516,13 @@ def main(argv=None):
     for source in (args.training_dir, args.secondary_dir, *args.additional_capture_dir):
         if not (source / "manifest.jsonl").is_file():
             parser.error(f"required development manifest missing: {source / 'manifest.jsonl'}")
-    paired = legacy.load_multimodal_records(
-        args.training_dir, guard, args.secondary_dir, preserve_groups=True,
-        additional_dirs=tuple(args.additional_capture_dir),
-    )
+    try:
+        paired = legacy.load_multimodal_records(
+            args.training_dir, guard, args.secondary_dir, preserve_groups=True,
+            additional_dirs=tuple(args.additional_capture_dir), require_capture_images=True,
+        )
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     paired, urls, conflicts, sorted_groups = inventory(
         paired, list(supplement_rows(args.observed_url_corpus)), guard, group_near_duplicates=True,
     )
