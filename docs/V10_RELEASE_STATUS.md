@@ -32,7 +32,9 @@ The interim 985-record count used the old qualification exclusion file, which co
 
 The next eligible candidate must clear development gates and freeze before collecting the independently reviewed holdout. The last preflight found an unsupported registration format and was missing four bindings. Use the [fresh registration instructions](model_release_templates/README.md) to supply the review decisions, quarantine records, reviewer attestation and candidate freeze.
 
-The grouped trainer now records the SHA-256 of each source manifest, the capture row number and the checksum of each embedding it uses. Both primary manifests must be present. The local inventory replay bound 3,487 rows before final grouping and deduplication, including 3,289 usable embeddings. The original Phish360 URL/domain exclusion inventory referenced by the handoff was absent from the workspace. Restore that inventory from the original archive or an authorized backup before release-mode training. The experimental runs do not substitute for that preflight.
+The grouped trainer now records the SHA-256 of each source manifest, the capture row number and the checksum of each embedding it uses. Both primary manifests must be present. The local inventory replay bound 3,487 rows before final grouping and deduplication, including 3,289 usable embeddings.
+
+Phish360 recovery read all 10,748 URL records from the publisher archive and produced 10,619 canonical URLs and 8,865 domain exclusions. The local inventory is in `audit-output/phish360-exclusion-restore/phish360-exclusions.json`. Applying it with the corrected historical holdout inventory left 2,851 eligible development pairs, including 562 phishing and 2,289 benign. The inventory check returned the expected failure against the approved counts and wrote no candidate. At least 3,438 phishing and 1,711 benign pairs are needed to reach the class minimums, plus another 2,000 pairs of either class to reach 10,000.
 
 ## Deployment gates
 
