@@ -398,6 +398,32 @@ def read_phish360_exclusions(path):
     return inventory
 
 
+def apply_protected_inventory(guard, protected):
+    if not isinstance(protected, dict):
+        raise ValueError("exclusion inventory must be a JSON object")
+    keys = ("urls", "canonical_urls", "registrable_domains", "image_sha256")
+    entries = {key: protected.get(key, []) for key in keys}
+    if (not any(entries.values()) or any(not isinstance(value, list) for value in entries.values())
+            or any(not isinstance(item, str) or not item for value in entries.values() for item in value)):
+        raise ValueError("empty or invalid exclusion inventory")
+    for raw_url in entries["urls"] + entries["canonical_urls"]:
+        url = legacy.normalize_url(raw_url)
+        domain = legacy.registrable_domain(url) if url else None
+        if not url or not domain:
+            raise ValueError("invalid exclusion URL")
+        guard.urls.add(url)
+        guard.www_stripped_urls.add(legacy.strip_www_url(url))
+        guard.domains.add(domain)
+    for domain in entries["registrable_domains"]:
+        if not (canonical := legacy.registrable_domain(domain)):
+            raise ValueError("invalid exclusion domain")
+        guard.domains.add(canonical)
+    for image in entries["image_sha256"]:
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", image):
+            raise ValueError("invalid exclusion image checksum")
+        guard.image_shas.add(image.lower())
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--training-dir", type=Path, default=legacy.DEFAULT_TRAINING_DIR)
@@ -428,19 +454,10 @@ def main(argv=None):
         for key in ("urls", "www_stripped_urls", "domains", "image_shas"):
             getattr(guard, key).update(getattr(exclusion, key))
     for path in args.protected_inventory:
-        protected = json.loads(path.read_text(encoding="utf-8"))
-        if (not isinstance(protected, dict)
-                or not any(protected.get(key) for key in ("urls", "registrable_domains", "image_sha256"))):
-            parser.error(f"empty or invalid exclusion inventory: {path.name}")
-        for raw_url in protected.get("urls", []):
-            if not (url := legacy.normalize_url(raw_url)):
-                parser.error(f"invalid exclusion URL in {path.name}")
-            guard.urls.add(url)
-            guard.www_stripped_urls.add(legacy.strip_www_url(url))
-            guard.domains.add(legacy.registrable_domain(url))
-        for domain in protected.get("registrable_domains", []):
-            guard.domains.add(legacy.registrable_domain(domain))
-        guard.image_shas.update(protected.get("image_sha256", []))
+        try:
+            apply_protected_inventory(guard, json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as exc:
+            parser.error(f"{path.name}: {exc}")
     if args.phish360_exclusions:
         try:
             phish360 = read_phish360_exclusions(args.phish360_exclusions)

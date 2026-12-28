@@ -69,6 +69,18 @@ def test_phish360_inventory_requires_matching_url_domains_and_archive_binding(tm
             trainer.read_phish360_exclusions(path)
 
 
+def test_protected_inventory_accepts_release_canonical_url_field(tmp_path):
+    guard = empty_guard(tmp_path)
+    trainer.apply_protected_inventory(guard, {
+        "canonical_urls": ["https://www.example.org/holdout"],
+        "image_sha256": ["A" * 64],
+    })
+    assert guard.is_url_blocked("https://example.org/another-page")
+    assert guard.is_image_blocked("a" * 64)
+    with pytest.raises(ValueError, match="invalid exclusion inventory"):
+        trainer.apply_protected_inventory(guard, {"canonical_urls": "https://example.org/"})
+
+
 def test_dependencies_are_connected_before_deduplication_and_conflicts_are_excluded(tmp_path):
     paired = list(records())
     paired[0]["campaign_group"] = paired[20]["campaign_group"] = "campaign"
