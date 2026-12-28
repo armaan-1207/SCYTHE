@@ -110,6 +110,22 @@ def test_v2_evaluation_binds_both_path_models_and_uses_frozen_thresholds(registe
     assert report["model_sha256_by_path"] == {key: value["sha256"] for key, value in models.items()}
 
 
+@pytest.mark.parametrize("payload,reason", [
+    ("{", "predictions could not be read as JSON"),
+    ("[]", "predictions must be a JSON object"),
+    ('{"metadata": [], "records": []}', "invalid prediction metadata or records"),
+    ('{"records": [null]}', "invalid prediction metadata or records"),
+])
+def test_malformed_predictions_produce_a_failed_report(registered, payload, reason):
+    registration, predictions, _, _ = registered
+    predictions.write_text(payload, encoding="utf-8")
+
+    report = release.evaluate(registration, predictions)
+
+    assert not report["passed"] and not report["verified"]
+    assert report["blockers"] == [reason]
+
+
 def test_unqualified_preflight_never_opens_predictions(tmp_path):
     path = tmp_path / "registration.json"
     write(path, {"status": "development_benchmark"})

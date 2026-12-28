@@ -415,8 +415,22 @@ def evaluate(registration_path, predictions_path=None):
     if predictions_path is None:
         result["blockers"].append("preflight passed; frozen scorer predictions are required for release")
         return result
-    predictions = read_json(predictions_path)
+    try:
+        predictions = read_json(predictions_path)
+    except (OSError, ValueError):
+        result["blockers"].append("predictions could not be read as JSON")
+        return result
+    if not isinstance(predictions, dict):
+        result["blockers"].append("predictions must be a JSON object")
+        return result
     metadata = predictions.get("metadata", {})
+    rows = predictions.get("records")
+    if not isinstance(metadata, dict) or not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("sample_id"), str)
+        or not isinstance(row.get("path"), str) for row in rows
+    ):
+        result["blockers"].append("invalid prediction metadata or records")
+        return result
     metadata_keys = ["feature_contract_sha256", "thresholds_sha256", "holdout_sha256", "registration_sha256", "source_code_sha256"]
     if registration.get("feature_contract_version") == "scythe_fusion_v2":
         if metadata.get("model_sha256_by_path") != result.get("model_sha256_by_path"):
@@ -435,7 +449,6 @@ def evaluate(registration_path, predictions_path=None):
         result["blockers"].append("invalid prediction timestamp")
     labels = {row["sample_id"]: row["label"] for row in checked["cohort"]}
     result["quality_by_path"] = {}
-    rows = predictions.get("records", [])
     paths = registration["supported_paths"]
     if any(row.get("path") not in paths for row in rows):
         result["blockers"].append("predictions include unsupported paths")
@@ -444,7 +457,7 @@ def evaluate(registration_path, predictions_path=None):
         if {row.get("sample_id") for row in selected} != set(labels) or len(selected) != len(labels):
             result["blockers"].append("prediction membership differs from frozen cohort: " + path)
             continue
-        if any(row.get("status") not in {"available", "unavailable"}
+        if any(row.get("status") not in ("available", "unavailable")
                or (row.get("status") == "available" and not finite(row.get("probability"), maximum=1))
                or (row.get("status") == "unavailable" and row.get("probability") is not None) for row in selected):
             result["blockers"].append("invalid availability/probability: " + path)
