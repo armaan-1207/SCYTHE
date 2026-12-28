@@ -248,3 +248,29 @@ def test_gmail_collection_parses_multipart_message_and_attachment(monkeypatch, t
     assert (folder / "parsed.json").is_file()
     assert (folder / "attachments" / "fixture.txt").read_bytes() == b"harmless"
     assert gmail_integration.collect_email(raw, "owner", "owner@example.test", "gmail:fixture") == email_id
+def test_gmail_scheduler_rotates_past_unsynced_mailboxes(monkeypatch):
+    from contextlib import nullcontext
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from database.models import Base, ConnectedMailbox, User
+    from tasks import gmail_sync
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        for index in range(50):
+            user_id = f"user-{index:02d}"
+            db.add(User(id=user_id, email=f"{user_id}@example.test", hashed_password="fixture",
+                        is_active=index != 24))
+            db.add(ConnectedMailbox(user_id=user_id, google_sub=user_id, email_address=f"{user_id}@example.test",
+                                    encrypted_refresh_token="fixture", last_history_id="1"))
+        db.commit()
+        monkeypatch.setattr(gmail_sync, "get_db_session", lambda: nullcontext(db))
+        first = gmail_sync._next_mailboxes(None)
+        second = gmail_sync._next_mailboxes(first[-1][0])
+        assert len(first) == len(second) == 25
+        assert second[-1] == first[0]
+        assert len(set(first + second)) == 49
+        assert ("user-24",) not in first + second
