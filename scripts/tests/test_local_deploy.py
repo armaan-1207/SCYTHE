@@ -44,6 +44,25 @@ def test_parse_compose_json_formats():
     assert len(local.parse_status('{"Service":"backend"}\n{"Service":"nginx"}')) == 2
 
 
+def test_sandbox_pin_must_resolve_without_disclosing_docker_output(monkeypatch):
+    environment = {"SANDBOX_IMAGE": "scythe-sandbox:latest"}
+    config = {"services": {"scythe_sandbox_runner": {"environment": environment}}}
+    with pytest.raises(local.LocalDeploymentError, match="verified local image"):
+        local.verify_sandbox_image(config, None)
+
+    image_id = "sha256:" + "a" * 64
+    environment["SANDBOX_IMAGE"] = image_id
+    monkeypatch.setattr(local, "run_docker", lambda *args, **kwargs: image_id + "\n")
+    assert local.verify_sandbox_image(config, None) == image_id
+
+    def missing_image(*args, **kwargs):
+        raise local.LocalDeploymentError("internal Docker diagnostic")
+
+    monkeypatch.setattr(local, "run_docker", missing_image)
+    with pytest.raises(local.LocalDeploymentError, match="unavailable in Docker"):
+        local.verify_sandbox_image(config, None)
+
+
 def test_docker_failure_does_not_echo_secrets(monkeypatch):
     monkeypatch.setattr(local.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 1, "password=secret", "password=secret"))
     with pytest.raises(local.LocalDeploymentError) as caught:

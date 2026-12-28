@@ -12,6 +12,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import ssl
 import subprocess
 import sys
@@ -115,6 +116,18 @@ def parse_status(output: str) -> list[dict]:
         return [json.loads(line) for line in output.splitlines() if line.strip()]
 
 
+def verify_sandbox_image(config: dict, environment: dict | None) -> str:
+    runner = config.get("services", {}).get("scythe_sandbox_runner", {})
+    reference = runner.get("environment", {}).get("SANDBOX_IMAGE", "")
+    if not re.fullmatch(r"(?:[^\s@]+@)?sha256:[0-9a-f]{64}", reference):
+        raise LocalDeploymentError("Configure SANDBOX_IMAGE with a verified local image ID or repository digest")
+    try:
+        return run_docker("image", "inspect", "--format", "{{.Id}}", reference,
+                          environment=environment).strip()
+    except LocalDeploymentError:
+        raise LocalDeploymentError("Pinned SANDBOX_IMAGE is unavailable in Docker") from None
+
+
 def validate_status(rows: list[dict], models: bool = False) -> list[str]:
     by_service = {row.get("Service"): row for row in rows}
     failures = []
@@ -168,6 +181,9 @@ def main() -> int:
         config = json.loads(compose("config", "--format", "json", **compose_options))
         validate_model_config(config, models)
         port = validate_local_config(config)
+        sandbox_image_id = None
+        if args.command != "certificate":
+            sandbox_image_id = verify_sandbox_image(config, environment)
         if args.command == "up":
             options = ["up", "-d", "--wait", "--wait-timeout", str(args.wait_timeout)]
             if not args.no_build:
@@ -177,6 +193,13 @@ def main() -> int:
             failures = validate_status(parse_status(compose("ps", "--all", "--format", "json", **compose_options)), models)
             if failures:
                 raise LocalDeploymentError("Services not ready: " + "; ".join(failures))
+            active_ref = compose(
+                "exec", "-T", "scythe_sandbox_runner", "printenv", "SANDBOX_IMAGE", **compose_options,
+            ).strip()
+            active_id = run_docker("image", "inspect", "--format", "{{.Id}}", active_ref,
+                                   environment=environment).strip()
+            if active_id != sandbox_image_id:
+                raise LocalDeploymentError("Running sandbox image differs from the configured pin")
         digest = export_certificate(certificate, **compose_options)
         if args.command != "certificate":
             check_https(port, certificate)
@@ -186,6 +209,7 @@ def main() -> int:
             "certificate": str(certificate), "certificate_sha256": digest,
             "model_release_quality": "qualified_bundle_verified" if models else "separate_verification_required",
             "model_worker_profile": models,
+            "sandbox_image_id": sandbox_image_id,
         }, indent=2))
         return 0
     except (LocalDeploymentError, ValueError, OSError) as exc:
