@@ -70,6 +70,28 @@ def test_docker_failure_does_not_echo_secrets(monkeypatch):
     assert "secret" not in str(caught.value)
 
 
+def test_google_preflight_requires_exact_local_callbacks_and_valid_key():
+    environment = {
+        "GOOGLE_OAUTH_CLIENT_ID": "test-client",
+        "GOOGLE_OAUTH_CLIENT_SECRET": "test-client-secret",
+        "GOOGLE_TOKEN_ENCRYPTION_KEY": "A" * 43 + "=",
+        "GOOGLE_AUTH_REDIRECT_URI": "https://localhost:8443/api/auth/google/callback",
+        "GOOGLE_GMAIL_REDIRECT_URI": "https://localhost:8443/api/email/google/callback",
+    }
+    settings = {"services": {"backend": {"environment": environment}}}
+    local.validate_google_config(settings, 8443)
+    with pytest.raises(local.LocalDeploymentError, match="GOOGLE_AUTH_REDIRECT_URI"):
+        local.validate_google_config(settings, 9443)
+    environment["GOOGLE_TOKEN_ENCRYPTION_KEY"] = "invalid-test-key"
+    with pytest.raises(local.LocalDeploymentError, match="valid Fernet key") as error:
+        local.validate_google_config(settings, 8443)
+    assert "invalid-test-key" not in str(error.value)
+    del environment["GOOGLE_OAUTH_CLIENT_SECRET"]
+    with pytest.raises(local.LocalDeploymentError, match="Missing Google configuration") as error:
+        local.validate_google_config(settings, 8443)
+    assert "test-client" not in str(error.value)
+
+
 @pytest.mark.parametrize("bundle,anchor", [("somewhere", None), (None, "0" * 64)])
 def test_release_arguments_must_be_paired(bundle, anchor):
     with pytest.raises(local.LocalDeploymentError, match="Both"):

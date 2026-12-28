@@ -6,6 +6,7 @@ separate gate; a healthy stack may still return UNKNOWN for unavailable models.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import importlib.util
 import ipaddress
@@ -128,6 +129,24 @@ def verify_sandbox_image(config: dict, environment: dict | None) -> str:
         raise LocalDeploymentError("Pinned SANDBOX_IMAGE is unavailable in Docker") from None
 
 
+def validate_google_config(config: dict, port: int) -> None:
+    backend = config.get("services", {}).get("backend", {}).get("environment", {})
+    required = ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_TOKEN_ENCRYPTION_KEY")
+    missing = [name for name in required if not str(backend.get(name) or "").strip()]
+    if missing:
+        raise LocalDeploymentError("Missing Google configuration: " + ", ".join(missing))
+    key = backend["GOOGLE_TOKEN_ENCRYPTION_KEY"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}=", key) or len(base64.urlsafe_b64decode(key)) != 32:
+        raise LocalDeploymentError("GOOGLE_TOKEN_ENCRYPTION_KEY must be a valid Fernet key")
+    origin = f"https://localhost:{port}"
+    for name, path in (
+        ("GOOGLE_AUTH_REDIRECT_URI", "/api/auth/google/callback"),
+        ("GOOGLE_GMAIL_REDIRECT_URI", "/api/email/google/callback"),
+    ):
+        if backend.get(name) != origin + path:
+            raise LocalDeploymentError(f"{name} must use the local HTTPS origin and exact callback path")
+
+
 def validate_status(rows: list[dict], models: bool = False) -> list[str]:
     by_service = {row.get("Service"): row for row in rows}
     failures = []
@@ -169,6 +188,7 @@ def main() -> int:
     parser.add_argument("--wait-timeout", type=int, default=360, help="Service readiness limit in seconds")
     parser.add_argument("--release-bundle", help="Qualified immutable model-release directory")
     parser.add_argument("--release-checksums-sha256", help="Operator-pinned SHA-256 of its checksum manifest")
+    parser.add_argument("--require-google", action="store_true", help="Verify local Google sign-in and Gmail configuration")
     args = parser.parse_args()
     certificate = ROOT / ".local" / "server.crt"
     try:
@@ -181,6 +201,10 @@ def main() -> int:
         config = json.loads(compose("config", "--format", "json", **compose_options))
         validate_model_config(config, models)
         port = validate_local_config(config)
+        if args.require_google:
+            if args.command == "certificate":
+                raise LocalDeploymentError("Google verification requires check or up")
+            validate_google_config(config, port)
         sandbox_image_id = None
         if args.command != "certificate":
             sandbox_image_id = verify_sandbox_image(config, environment)
@@ -200,6 +224,14 @@ def main() -> int:
                                    environment=environment).strip()
             if active_id != sandbox_image_id:
                 raise LocalDeploymentError("Running sandbox image differs from the configured pin")
+            if args.require_google:
+                google_ready = compose(
+                    "exec", "-T", "backend", "python", "-c",
+                    "from services.google_oauth import enabled; print(enabled('signin') and enabled('gmail'))",
+                    **compose_options,
+                ).strip()
+                if google_ready != "True":
+                    raise LocalDeploymentError("Google sign-in or Gmail is disabled in the running backend")
         digest = export_certificate(certificate, **compose_options)
         if args.command != "certificate":
             check_https(port, certificate)
@@ -210,6 +242,7 @@ def main() -> int:
             "model_release_quality": "qualified_bundle_verified" if models else "separate_verification_required",
             "model_worker_profile": models,
             "sandbox_image_id": sandbox_image_id,
+            "google_configuration_verified": args.require_google,
         }, indent=2))
         return 0
     except (LocalDeploymentError, ValueError, OSError) as exc:

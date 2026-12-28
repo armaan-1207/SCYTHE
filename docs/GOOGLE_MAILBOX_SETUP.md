@@ -9,6 +9,8 @@ You can configure a Google Cloud project and test client before choosing a publi
 
 Use a browser that trusts the local development certificate. Keep the cloud app in Testing for a dedicated Gmail account. Configure a separate staging client when the public hostname is chosen.
 
+After adding the local settings, run `python scripts/local_deploy.py up --no-build --require-google` to apply them and check both flows. The command checks the callback URLs and encryption key before startup, then checks whether both flows are enabled in the running backend. Credential values stay out of its output. Complete a real sign-in and Gmail consent with the test account to verify Google's registration and permissions. [Google OAuth web server setup](https://developers.google.com/identity/protocols/oauth2/web-server)
+
 ## Staging
 
 1. Use a trusted HTTPS deployment origin and a dedicated test mailbox. In Google Cloud, enable Gmail API, configure the OAuth consent screen and add your test account. Create an OAuth client of type **Web application**.
