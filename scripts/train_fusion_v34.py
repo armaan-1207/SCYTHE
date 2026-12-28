@@ -441,6 +441,8 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--experimental-small-cohort", action="store_true")
+    parser.add_argument("--inventory-only", action="store_true",
+                        help="Check release data eligibility and exit before fitting or writing a candidate")
     args = parser.parse_args(argv)
     if args.paired_url_weight_share is not None and not 0 < args.paired_url_weight_share < 1:
         parser.error("--paired-url-weight-share must be strictly between zero and one")
@@ -477,6 +479,8 @@ def main(argv=None):
     cohort_ready = len(paired) >= 10_000 and min(counts[0], counts[1]) >= 4_000
     print(json.dumps({"paired_counts": counts, "url_rows": len(urls), "groups": len(set(sorted_groups.values())),
                       "cohort_ready": cohort_ready, "label_conflicts": len(conflicts)}), flush=True)
+    if args.inventory_only:
+        return 0 if cohort_ready else 2
     if not cohort_ready and not args.experimental_small_cohort:
         return 2
     train, validation, url_train = split_development(paired, urls, args.seed)
