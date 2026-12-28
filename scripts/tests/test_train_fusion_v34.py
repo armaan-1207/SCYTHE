@@ -96,6 +96,21 @@ def test_dependencies_are_connected_before_deduplication_and_conflicts_are_exclu
     assert all(row["source"] == "fixture" for row in urls)
 
 
+def test_www_aliases_preserve_paired_url_and_quarantine_conflicting_labels(tmp_path):
+    paired = list(records())[3:5]
+    aliases = [row["canonical_url"].replace("https://", "https://www.") for row in paired]
+    supplements = [
+        {"url": url, "label": label, "source": "history", "supervision": "feed"}
+        for url, label in zip(aliases, [1 - paired[0]["label"], paired[1]["label"]])
+    ]
+
+    retained, urls, conflicts, _ = trainer.inventory(paired, supplements, empty_guard(tmp_path))
+
+    assert set(conflicts) == {aliases[0], paired[0]["canonical_url"]}
+    assert [row["canonical_url"] for row in retained] == [paired[1]["canonical_url"]]
+    assert [row["url"] for row in urls] == [paired[1]["canonical_url"]]
+
+
 def test_outer_partition_prevents_reusing_urls_on_held_domains(tmp_path):
     paired = list(records())
     supplements = [

@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import tempfile
+from urllib.parse import urlsplit
 
 import lightgbm as lgb
 import numpy as np
@@ -51,6 +52,12 @@ def fingerprint_neighbors(fingerprints, distance=4):
                 yield fingerprint, other
         for key in keys:
             bins[key].append(fingerprint)
+
+
+def url_inventory_key(url):
+    """Collapse the www alias while retaining scheme, port, path and query."""
+    parsed = urlsplit(url)
+    return parsed._replace(netloc=parsed.netloc.removeprefix("www.")).geturl()
 
 
 def inventory(paired, supplements, guard, *, group_near_duplicates=False):
@@ -114,7 +121,7 @@ def inventory(paired, supplements, guard, *, group_near_duplicates=False):
         domain = legacy.registrable_domain(url)
         if not domain:
             continue
-        labels_by_url.setdefault(url, set()).add(label)
+        labels_by_url.setdefault(url_inventory_key(url), set()).add(label)
         image = row.get("image_sha256")
         if image:
             labels_by_image.setdefault(image, set()).add(label)
@@ -124,21 +131,27 @@ def inventory(paired, supplements, guard, *, group_near_duplicates=False):
             "source": row["source"], "supervision": row["supervision"],
             "observed_at": row.get("captured_at_utc") or row.get("observed_at"),
         })
-    conflicts = {url for url, labels in labels_by_url.items() if len(labels) > 1}
+    conflicting_url_keys = {url for url, labels in labels_by_url.items() if len(labels) > 1}
     image_conflicts = {image for image, labels in labels_by_image.items() if len(labels) > 1}
-    conflicts.update(row["url"] for row in url_rows if row["image_sha256"] in image_conflicts)
+    conflicting_url_keys.update(url_inventory_key(row["url"]) for row in url_rows
+                                if row["image_sha256"] in image_conflicts)
+    conflicts = set()
     unique_urls = {}
     for row in url_rows:
-        if row["url"] not in conflicts:
-            unique_urls.setdefault(row["url"], row)
+        key = url_inventory_key(row["url"])
+        if key in conflicting_url_keys:
+            conflicts.add(row["url"])
+        else:
+            unique_urls.setdefault(key, row)
     seen_images = set()
     unique_paired = {}
     for row in accepted:
         url = row["canonical_url"]
+        selected = unique_urls.get(url_inventory_key(url))
         image = row.get("image_sha256")
-        if url not in unique_urls or url in unique_paired or image in seen_images:
+        if selected is None or selected["url"] != url or url in unique_paired or image in seen_images:
             continue
-        unique_paired[url] = {**row, "group": unique_urls[url]["group"]}
+        unique_paired[url] = {**row, "group": selected["group"]}
         if image:
             seen_images.add(image)
     return list(unique_paired.values()), list(unique_urls.values()), sorted(conflicts), domain_groups
