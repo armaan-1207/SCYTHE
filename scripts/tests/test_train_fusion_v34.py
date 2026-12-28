@@ -179,17 +179,21 @@ def test_fold_local_components_never_fit_held_group(monkeypatch, tmp_path):
         def predict(self, feats):
             scored = set(feats[:, 0])
             assert not {group_by_index[i] for i in scored} & {group_by_index[i] for i in self.training}
-            assert not seen_predictions & scored
-            seen_predictions.update(scored)
+            if scored != outer:
+                assert not seen_predictions & scored
+                seen_predictions.update(scored)
             return np.full(len(feats), .5)
 
     monkeypatch.setattr(trainer.lgb, "LGBMClassifier", Booster)
     monkeypatch.setattr(trainer.legacy, "extract_url_matrix", lambda urls: np.array([[indices[url]] for url in urls]))
-    _, _, url_oof, visual_oof, val_url, val_visual, *_ = trainer.fold_local_components(
+    _, _, url_oof, visual_oof, val_url, val_visual, _, params, _, comparison = trainer.fold_local_components(
         train, url_train, validation, 42,
     )
     assert set(url_oof) == set(visual_oof) == {row["canonical_url"] for row in train}
     assert set(val_url) == set(val_visual) == {row["canonical_url"] for row in validation}
+    assert (params["n_estimators"], params["num_leaves"]) == (200, 15)
+    assert len(comparison["url"]) == 2
+    assert [row["C"] for row in comparison["visual"]] == [.01, .1, 1., 10.]
 
 
 def test_url_provenance_weighting_controls_source_mass_and_balances_labels():

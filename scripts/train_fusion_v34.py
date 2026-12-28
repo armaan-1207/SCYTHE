@@ -211,26 +211,30 @@ def fold_local_components(paired, urls, validation, seed, *, paired_weight_share
     url_labels = np.asarray([row["label"] for row in urls])
     positions = {row["url"]: pos for pos, row in enumerate(urls)}
     url_groups = np.asarray([row["group"] for row in urls])
+    outer_urls = [row["canonical_url"] for row in validation]
+    if set(url_groups) & {row["group"] for row in validation} or any(url in positions for url in outer_urls):
+        raise ValueError("Outer validation groups present in component training")
     url_scores, visual_scores = {}, {}
-    params = dict(n_estimators=300, num_leaves=31, min_child_samples=20, learning_rate=.03,
-                  reg_lambda=2, random_state=seed, n_jobs=2, verbosity=-1)
-    c_value = 1.0
+    params = dict(min_child_samples=20, learning_rate=.03, reg_lambda=2, random_state=seed, n_jobs=2, verbosity=-1)
 
-    def fit(training, url_selected):
+    def fit_url(url_selected, trees, leaves):
         labels = url_labels[url_selected]
         if set(labels) != {0, 1}:
             raise ValueError("URL training fold lacks one class")
-        url_model = lgb.LGBMClassifier(**params)
+        url_model = lgb.LGBMClassifier(n_estimators=trees, num_leaves=leaves, **params)
         weights = url_training_weights([urls[i] for i in np.flatnonzero(url_selected)], labels, paired_weight_share)
         url_model.fit(url_matrix[url_selected], labels,
                       sample_weight=weights,
                       feature_name=list(legacy.FEATURE_NAMES_V4))
+        return url_model.booster_
+
+    def fit_visual(training, c_value):
         visible = [row for row in training if row["visual_available"]]
         if {row["label"] for row in visible} != {0, 1}:
             raise ValueError("Visual training fold lacks one class")
         visual_model = LogisticRegression(C=c_value, class_weight="balanced", max_iter=2000, random_state=seed)
         visual_model.fit(np.vstack([row["embedding"] for row in visible]), [row["label"] for row in visible])
-        return url_model.booster_, visual_model
+        return visual_model
 
     def score_visual(model, rows):
         visible = [row for row in rows if row["visual_available"]]
@@ -238,6 +242,35 @@ def fold_local_components(paired, urls, validation, seed, *, paired_weight_share
             return {}
         probs = model.predict_proba(np.vstack([row["embedding"] for row in visible]))[:, 1]
         return {row["canonical_url"]: float(p) for row, p in zip(visible, probs)}
+
+    def metrics(labels, scores):
+        return {"pr_auc": float(average_precision_score(labels, scores)),
+                "at_fpr_limit": operating_point_at_fpr_limit(labels, scores)}
+
+    def selection(entry):
+        report = entry[2]
+        return report["pr_auc"], report["at_fpr_limit"].get("recall", 0.0)
+
+    outer_matrix = legacy.extract_url_matrix(outer_urls)
+    outer_labels = np.asarray([row["label"] for row in validation])
+    all_urls = np.ones(len(urls), dtype=bool)
+    url_candidates = []
+    for trees, leaves in ((200, 15), (300, 31)):
+        model = fit_url(all_urls, trees, leaves)
+        predictions = model.predict(outer_matrix)
+        url_candidates.append(((trees, leaves), model, metrics(outer_labels, predictions), predictions))
+    (trees, leaves), url_model, _, outer_predictions = max(url_candidates, key=selection)
+    outer_scores = dict(zip(outer_urls, outer_predictions))
+
+    visual_labels = np.asarray([row["label"] for row in validation if row["visual_available"]])
+    if set(visual_labels) != {0, 1}:
+        raise ValueError("Visual validation partition lacks one class")
+    visual_candidates = []
+    for c_value in (.01, .1, 1., 10.):
+        model = fit_visual(paired, c_value)
+        predictions = score_visual(model, validation)
+        visual_candidates.append((c_value, model, metrics(visual_labels, np.asarray(list(predictions.values()))), predictions))
+    c_value, visual_model, _, outer_visual = max(visual_candidates, key=selection)
 
     # Every training URL is scored out-of-fold. URL-only connected groups are
     # deterministically assigned to inner folds without consulting their labels.
@@ -248,22 +281,19 @@ def fold_local_components(paired, urls, validation, seed, *, paired_weight_share
                            for group in url_groups])
     for fold, (train, hold) in enumerate(paired_folds):
         train_rows, hold_rows = [paired[i] for i in train], [paired[i] for i in hold]
-        url_model, visual_model = fit(train_rows, url_fold != fold)
+        fold_url_model = fit_url(url_fold != fold, trees, leaves)
+        fold_visual_model = fit_visual(train_rows, c_value)
         held_url_indices = np.flatnonzero(url_fold == fold)
-        url_prob = url_model.predict(url_matrix[held_url_indices])
+        url_prob = fold_url_model.predict(url_matrix[held_url_indices])
         url_scores.update({urls[i]["url"]: float(p) for i, p in zip(held_url_indices, url_prob)})
-        visual_scores.update(score_visual(visual_model, hold_rows))
+        visual_scores.update(score_visual(fold_visual_model, hold_rows))
         if any(urls[positions[row["canonical_url"]]]["group"] != row["group"] for row in hold_rows):
             raise ValueError("Paired and URL component group assignments diverged")
 
-    url_model, visual_model = fit(paired, np.ones(len(urls), dtype=bool))
-    outer_urls = [row["canonical_url"] for row in validation]
-    if any(url in positions for url in outer_urls):
-        raise ValueError("Outer validation URL present in component training")
-    outer_scores = dict(zip(outer_urls, url_model.predict(legacy.extract_url_matrix(outer_urls))))
-    outer_visual = score_visual(visual_model, validation)
+    comparison = {"url": [{"trees": k[0], "leaves": k[1], **report} for k, _, report, _ in url_candidates],
+                  "visual": [{"C": k, **report} for k, _, report, _ in visual_candidates]}
     return (url_model, visual_model, url_scores, visual_scores, outer_scores, outer_visual, c_value,
-            params, url_labels)
+            {**params, "n_estimators": trees, "num_leaves": leaves}, url_labels, comparison)
 
 
 def matrices(paired, url_rows, url_scores, visual_scores, contract):
@@ -505,7 +535,7 @@ def main(argv=None):
     paired_training_urls = {row["canonical_url"] for row in train}
     url_train = [{**row, "paired": row["url"] in paired_training_urls} for row in url_train]
     (url_model, visual_model, train_u, train_v, val_u, val_v, c_value,
-     url_params, url_labels) = fold_local_components(
+     url_params, url_labels, component_comparison) = fold_local_components(
         train, url_train, validation, args.seed, paired_weight_share=args.paired_url_weight_share,
     )
     contract = json.loads((args.base_release / "feature_contract.json").read_text(encoding="utf-8"))
@@ -520,6 +550,7 @@ def main(argv=None):
     validation_comparison = compare_validation_scores(
         validation, val_u, val_v, quick.predict(val_matrix[4]), deep.predict(val_matrix[0]),
     )
+    validation_comparison["component_selection"] = component_comparison
     for metrics in (quick_meta, deep_meta):
         metrics["development_operating_point"] = metrics["deployment_threshold"]
         metrics["deployment_threshold"] = (
