@@ -52,6 +52,30 @@ def test_grouped_loader_binds_capture_and_embedding_bytes(tmp_path):
     assert not trainer.legacy.load_multimodal_records(tmp_path, guard, tranco_path=None, preserve_groups=True)
 
 
+def test_additional_capture_manifest_is_bound_and_required(tmp_path):
+    extra = tmp_path / "new-run"
+    extra.mkdir()
+    manifest = extra / "manifest.jsonl"
+    img = extra / "capture.png"
+    img.write_bytes(b"fixture image bytes")
+    manifest.write_text(json.dumps({"capture_id": "new", "canonical_url": "https://example.com/",
+                                    "label": 0, "image": {"path": img.name,
+                                    "sha256": trainer.legacy.sha256_file(img)}}) + "\n", encoding="utf-8")
+    guard = empty_guard(tmp_path)
+
+    result = trainer.legacy.load_multimodal_records(
+        tmp_path, guard, tranco_path=None, preserve_groups=True, additional_dirs=(extra,),
+    )
+
+    assert result[0]["capture_id"] == "new"
+    assert result[0]["capture_binding"]["manifest_sha256"] == trainer.legacy.sha256_file(manifest)
+    with pytest.raises(FileNotFoundError, match="Required capture manifest missing"):
+        trainer.legacy.load_multimodal_records(tmp_path, guard, additional_dirs=(tmp_path / "missing",))
+    img.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Additional capture image checksum failed"):
+        trainer.legacy.load_multimodal_records(tmp_path, guard, additional_dirs=(extra,))
+
+
 def test_phish360_inventory_requires_matching_url_domains_and_archive_binding(tmp_path):
     path = tmp_path / "exclusion.json"
     inventory = {

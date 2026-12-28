@@ -441,6 +441,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--training-dir", type=Path, default=legacy.DEFAULT_TRAINING_DIR)
     parser.add_argument("--secondary-dir", type=Path, default=legacy.DEFAULT_V32_DIR)
+    parser.add_argument("--additional-capture-dir", type=Path, action="append", default=[],
+                        help="Repeat for additional development capture directories with a manifest.jsonl")
     parser.add_argument("--base-release", type=Path, default=legacy.DEFAULT_BASE_RELEASE)
     parser.add_argument("--protected-holdout", type=Path, action="append", required=True,
                         help="Repeat for all protected evaluation JSONL manifests")
@@ -481,10 +483,13 @@ def main(argv=None):
         guard.urls.update(phish360["urls"])
         guard.www_stripped_urls.update(map(legacy.strip_www_url, phish360["urls"]))
         guard.domains.update(phish360["registrable_domains"])
-    for source in (args.training_dir, args.secondary_dir):
+    for source in (args.training_dir, args.secondary_dir, *args.additional_capture_dir):
         if not (source / "manifest.jsonl").is_file():
             parser.error(f"required development manifest missing: {source / 'manifest.jsonl'}")
-    paired = legacy.load_multimodal_records(args.training_dir, guard, args.secondary_dir, preserve_groups=True)
+    paired = legacy.load_multimodal_records(
+        args.training_dir, guard, args.secondary_dir, preserve_groups=True,
+        additional_dirs=tuple(args.additional_capture_dir),
+    )
     paired, urls, conflicts, sorted_groups = inventory(
         paired, list(supplement_rows(args.observed_url_corpus)), guard, group_near_duplicates=True,
     )

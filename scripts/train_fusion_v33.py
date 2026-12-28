@@ -726,6 +726,7 @@ def load_multimodal_records(
     tranco_path: Path | None = DEFAULT_TRANCO_PATH,
     *,
     preserve_groups: bool = False,
+    additional_dirs: tuple[Path, ...] = (),
 ) -> list[dict[str, Any]]:
     """Merge and deduplicate clean non-holdout paired multimodal records from v33 + v32 + salvaged_reextracted."""
     tranco_10k_domains: set[str] = set()
@@ -757,6 +758,8 @@ def load_multimodal_records(
             )
         )
 
+    sources.extend(("additional_capture", directory / "manifest.jsonl", directory)
+                   for directory in additional_dirs)
     records: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
     seen_shas: set[str] = set()
@@ -764,6 +767,8 @@ def load_multimodal_records(
 
     for tag, manifest_path, root_dir in sources:
         if not manifest_path.is_file():
+            if tag == "additional_capture":
+                raise FileNotFoundError(f"Required capture manifest missing: {manifest_path}")
             logger.info("Skipping absent manifest %s", manifest_path)
             continue
         manifest_bytes = manifest_path.read_bytes()
@@ -804,6 +809,12 @@ def load_multimodal_records(
             img_sha = str(img_meta.get("sha256") or "").strip().lower()
             if img_sha and (guard.is_image_blocked(img_sha) or (img_sha in seen_shas and not preserve_groups)):
                 continue
+            img_path = root_dir / str(img_meta.get("path") or "")
+            if tag == "additional_capture" and (
+                not img_sha or not img_path.resolve().is_relative_to(root_dir.resolve())
+                or not img_path.is_file() or sha256_file(img_path) != img_sha
+            ):
+                raise ValueError(f"Additional capture image checksum failed: {manifest_path}:{line_number}")
 
             emb_vec: np.ndarray | None = None
             embedding_sha256 = None
@@ -839,7 +850,6 @@ def load_multimodal_records(
 
             capture_id = str(rec.get("capture_id") or f"{tag}_{len(records)}")
             captured_at_utc = str(rec.get("captured_at_utc") or "")
-            img_path = root_dir / str(img_meta.get("path") or "")
             img_style = _inspect_image_style(img_path) if img_meta.get("path") and not preserve_groups else "unknown"
             seen_urls.add(canon)
             records.append(
