@@ -34,7 +34,7 @@ The grouped trainer now records the SHA-256 of each source manifest, the capture
 
 ## Deployment gates
 
-The loopback infrastructure check passed with model activation disabled in the check process. The host's current verifier rejected the mounted v33 bundle with `qualification_holdout_previously_scored`, even though the older running container accepted it. The running local stack is therefore evidence for plumbing only. Rebuild and verify the deployed verifier before relying on any local model result.
+The host verifier rejected v33 with `qualification_holdout_previously_scored`. The older local container had accepted it. The local API and Celery worker were rebuilt, the old model worker was stopped, and the local Compose environment now disables release scoring. The loopback HTTPS infrastructure check and the 22-check local email workflow passed. Live Google consent and scoring with a newly qualified bundle still require separate verification.
 
 - The [earlier standard CI](https://github.com/armaan-1207/SCYTHE/actions/runs/52120295925) and [earlier image and browser run](https://github.com/armaan-1207/SCYTHE/actions/runs/52118296723) apply to their recorded revisions. Verify both suites for the release revision and record image IDs. The active local stack must be checked separately.
 - The private Azure staging run completed 40 paced deep scans with 13.16 seconds p95, with model scoring disabled. A separate six-client burst required about 165–168 seconds including retries. The VM was deallocated at the start of this implementation. Follow the [capacity protocol](PUBLIC_CAPACITY_PLAN.md) on a dedicated host and require the expected qualified bundle in scored reports.
