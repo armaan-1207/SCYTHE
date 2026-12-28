@@ -48,6 +48,8 @@ A matched URL-only comparison increased the training inventory from 23,155 to 20
 
 ## Deployment gates
 
+The grouped trainer now collapses `www` aliases and quarantines all aliases when their labels conflict. The updated inventory preflight retained 2,848 pairs (559 phishing and 2,289 benign), with 135 conflicting URL records. It stopped before fitting because the cohort is below the approved minimum. The earlier experimental comparisons retain their original splits and counts.
+
 The host verifier rejected v33 with `qualification_holdout_previously_scored`. The older local container had accepted it. The local API and Celery worker were rebuilt, the old model worker was stopped, and the local Compose environment now disables release scoring. The loopback HTTPS infrastructure check and the 22-check local email workflow passed. Live Google consent and scoring with a newly qualified bundle still require separate verification.
 
 - The [earlier standard CI](https://github.com/armaan-1207/SCYTHE/actions/runs/52120295925) and [earlier image and browser run](https://github.com/armaan-1207/SCYTHE/actions/runs/52118296723) apply to their recorded revisions. Verify both suites for the release revision and record image IDs. The active local stack must be checked separately.
