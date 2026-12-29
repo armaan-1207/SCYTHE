@@ -83,6 +83,7 @@ def main():
             if canonical:
                 guard.urls.add(canonical)
                 guard.www_stripped_urls.add(strip_www_url(canonical))
+        guard.image_shas.update(inventory.get('image_sha256', []))
     known_images, known_domains = set(), set()
     for path in args.inventory:
         for line in path.read_text(encoding='utf-8-sig').splitlines():
@@ -152,6 +153,9 @@ def main():
                 elif (not capture_identity_matches(metadata, seed['seed_url'])
                       or image_sha != metadata['screenshot_sha256'] or digest(html) != metadata['html_sha256']):
                     record.update(status='excluded', reason='evidence_hash_mismatch')
+                elif (type(metadata.get('final_document_status')) is not int
+                      or not 200 <= metadata['final_document_status'] < 300):
+                    record.update(status='excluded', reason='unsuccessful_or_unverified_final_document')
                 else:
                     try:
                         with Image.open(io.BytesIO(png)) as image:
