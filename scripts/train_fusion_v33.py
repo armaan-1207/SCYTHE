@@ -728,6 +728,7 @@ def load_multimodal_records(
     preserve_groups: bool = False,
     additional_dirs: tuple[Path, ...] = (),
     require_capture_images: bool = False,
+    recover_archived_link_counts: bool = False,
 ) -> list[dict[str, Any]]:
     """Merge and deduplicate clean non-holdout paired multimodal records from v33 + v32 + salvaged_reextracted."""
     tranco_10k_domains: set[str] = set()
@@ -853,6 +854,14 @@ def load_multimodal_records(
             captured_at_utc = str(rec.get("captured_at_utc") or "")
             img_style = _inspect_image_style(img_path) if img_meta.get("path") and not preserve_groups else "unknown"
             seen_urls.add(canon)
+            scan_signals = rec.get("scan_signals") or extract_scan_signals(
+                rec.get("browser_features"), rec.get("sandbox_features"), rec.get("consistency_report"),
+            )
+            if recover_archived_link_counts and not scan_signals.get("browser_dom_link_count_available"):
+                recovered = extract_scan_signals(rec.get("browser_features"))
+                if recovered["browser_dom_link_count_available"]:
+                    scan_signals = {**scan_signals, "browser_dom_link_count": recovered["browser_dom_link_count"],
+                                    "browser_dom_link_count_available": 1}
             records.append(
                 {
                     "source_tag": tag,
@@ -865,12 +874,7 @@ def load_multimodal_records(
                     "embedding": emb_vec,
                     "image_sha256": img_sha,
                     "image_style": img_style,
-                    "scan_signals": rec.get("scan_signals")
-                    or extract_scan_signals(
-                        rec.get("browser_features"),
-                        rec.get("sandbox_features"),
-                        rec.get("consistency_report"),
-                    ),
+                    "scan_signals": scan_signals,
                     "scythe_observations": _recompute_homoglyph_observation(
                         rec.get("scythe_observations"),
                         canon,

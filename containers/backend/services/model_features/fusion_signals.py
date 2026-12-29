@@ -17,10 +17,13 @@ def extract_scan_signals(browser_features=None, sandbox_features=None, consisten
     sandbox = sandbox_features or {}
     forms = sandbox.get("form_metrics") or {} if sandbox.get("sandbox_available", True) else {}
     consistency = consistency_report or {}
+    links = browser.get("links")
+    link_count = browser.get("link_count")
     raw = {
         "browser_dom_form_count": browser.get("forms"),
         "browser_dom_script_count": browser.get("scripts"),
-        "browser_dom_link_count": len(browser["links"]) if isinstance(browser.get("links"), list) else None,
+        "browser_dom_link_count": len(links) if isinstance(links, list)
+            else link_count if type(link_count) is int else None,
         "sandbox_password_field_count": forms.get("password_field_count"),
         "sandbox_cross_domain_form_count": forms.get("cross_domain_form_count"),
         "consistency_score": consistency.get("consistency_score"),

@@ -78,6 +78,21 @@ def test_additional_capture_manifest_is_bound_and_required(tmp_path):
         trainer.legacy.load_multimodal_records(extra, guard, require_capture_images=True)
 
 
+def test_recover_archived_link_count_without_changing_other_signals(tmp_path):
+    row = {"capture_id": "old", "canonical_url": "https://example.com/", "label": 0,
+           "browser_features": {"dom": {"links": None, "link_count": 0}},
+           "scan_signals": {"browser_dom_link_count": None, "browser_dom_link_count_available": 0,
+                            "consistency_score": None, "consistency_score_available": 0}}
+    (tmp_path / "manifest.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    guard = empty_guard(tmp_path)
+    original = trainer.legacy.load_multimodal_records(tmp_path, guard)[0]
+    recovered = trainer.legacy.load_multimodal_records(tmp_path, guard, recover_archived_link_counts=True)[0]
+
+    assert original["scan_signals"] == row["scan_signals"]
+    assert recovered["scan_signals"] == {**row["scan_signals"], "browser_dom_link_count": 0,
+                                          "browser_dom_link_count_available": 1}
+
+
 def test_phish360_inventory_requires_matching_url_domains_and_archive_binding(tmp_path):
     path = tmp_path / "exclusion.json"
     inventory = {

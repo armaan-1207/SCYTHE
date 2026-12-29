@@ -520,6 +520,7 @@ def main(argv=None):
         paired = legacy.load_multimodal_records(
             args.training_dir, guard, args.secondary_dir, preserve_groups=True,
             additional_dirs=tuple(args.additional_capture_dir), require_capture_images=True,
+            recover_archived_link_counts=True,
         )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
